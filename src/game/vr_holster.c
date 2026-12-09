@@ -2,26 +2,42 @@
 #include <ultra64.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../port/vr/vr_input.h"
 #include "../../port/vr/vr_openxr.h"
 #include "input.h"
+
+#define VR_ACTIVATE_GRIP     0
+#define VR_ACTIVATE_A_BUTTON 1
+#define VR_ACTIVATE_B_BUTTON 2
 #include "constants.h"
 /* The port headers above bring stdbool.h; the engine's types.h defines bool as s32, which
  * replaced it anyway: undefining first only drops the redefinition warning */
 #undef bool
 #include "game/activemenu.h"
+#include "game/bg.h"
 #include "game/bondgun.h"
 #include "game/game_0b0fd0.h"
+#include "game/gfxmemory.h"
 #include "game/hudmsg.h"
 #include "game/inv.h"
 #include "game/lv.h"
+#include "game/modeldef.h"
+#include "game/mtxf2lbulk.h"
+#include "game/playermgr.h"
+#include "game/quaternion.h"
+#include "game/setuputils.h"
 #include "game/vr_holster.h"
 #include "game/vr_holster_core.h"
 #include "game/vr_reload.h"
 #include "lib/main.h"
+#include "lib/model.h"
+#include "lib/mtx.h"
 #include "lib/snd.h"
 #include "bss.h"
+#include "data.h"
+#include "files.h"
 #include "types.h"
 
 /* The mark tool's holster line goes under the reload's PD-VRR tag */
@@ -39,6 +55,7 @@ static inline void vrhDiagNop(const char *fmt, ...)
 #endif
 
 extern bool VrManualReloading;
+bool VrHolsterSpotShowModel[VRH_NUM_SPOTS] = { true, true, true, true, true };
 extern int VrLeftHandedMode;
 extern int VrLeftHandedPref;
 extern int VrCtrlPoseMode;
@@ -77,15 +94,19 @@ extern bool vr_R_knife_sec_anim_run; /* bondgun.c: the knife's VR throw wind-up 
 #define VRH_SHOULDER_X  14.0f
 #define VRH_SHOULDER_Y -12.0f
 #define VRH_SHOULDER_Z   8.0f
-#define VRH_SHOULDER_RAD 20.0f /* the reload's shoulder radius, confirmed in the headset */
+#define VRH_SHOULDER_X2 VRH_SHOULDER_X
+#define VRH_SHOULDER_Y2 (VRH_SHOULDER_Y + 20.0f) /* expanded 20cm up */
+#define VRH_SHOULDER_Z2 (VRH_SHOULDER_Z + 20.0f) /* expanded 20cm back */
+#define VRH_SHOULDER_RAD 12.0f /* reduced shoulder radius */
 #define VRH_CHEST_X      0.0f /* the chest pouch */
-#define VRH_CHEST_Y    -25.0f
-#define VRH_CHEST_Z     -5.0f
+#define VRH_CHEST_Y    -10.0f /* expanded 15cm up */
+#define VRH_CHEST_Z      5.0f /* shifted 5cm back into chest */
 #define VRH_CHEST_X2     0.0f
-#define VRH_CHEST_Y2   -40.7f
-#define VRH_CHEST_Z2    -2.0f
+#define VRH_CHEST_Y2   -55.7f /* expanded 15cm down */
+#define VRH_CHEST_Z2     8.0f
 #define VRH_CHEST_RAD   12.0f
-#define VRH_CHEST_XSCALE (12.0f / 10.5f) /* the chest's x distance is scaled: 10.5 cm across, 12 up and back */
+#define VRH_CHEST_XSCALE (12.0f / 20.5f) /* expanded 10cm on each side: 20.5 cm across */
+#define VRH_CHEST_ZSCALE (12.0f / 14.8f) /* expanded 10cm forward: 4.8cm -> 14.8cm */
 #define VRH_RHIP_X      21.5f /* the right hip (throwables): the hip's mirror, so with the x mirror */
 #define VRH_RHIP_Y     -55.5f /* of vrBodyPoint it is the hip on the gun-hand side of the setting */
 #define VRH_RHIP_Z      12.5f
@@ -96,13 +117,16 @@ extern bool vr_R_knife_sec_anim_run; /* bondgun.c: the knife's VR throw wind-up 
 #define VRH_LSHOULDER_X  (-VRH_SHOULDER_X) /* the off-hand shoulder: the shoulder's mirror */
 #define VRH_LSHOULDER_Y  VRH_SHOULDER_Y
 #define VRH_LSHOULDER_Z  VRH_SHOULDER_Z
+#define VRH_LSHOULDER_X2 (-VRH_SHOULDER_X2)
+#define VRH_LSHOULDER_Y2 VRH_SHOULDER_Y2
+#define VRH_LSHOULDER_Z2 VRH_SHOULDER_Z2
 #define VRH_LSHOULDER_RAD VRH_SHOULDER_RAD
 
 /* The holster layout (pd-vr.ini HolsterLayout, the Holster Layout page): the slot of each zone in
  * zone order (hip, shoulder, chest, right hip, left shoulder), relative to the gun hand of the
  * setting as the zones are. The core's default (rule 51): gun 1 on the gun-hand shoulder, gun 2 on
  * the other shoulder, gun 3 on the off-hand hip. */
-s32 VrHolsterLayout[VRH_NUM_ZONES - 1] = { VRH_GUN3, VRH_GUN1, VRH_POUCH, VRH_THROW, VRH_GUN2 };
+s32 VrHolsterLayout[VRH_NUM_ZONES - 1] = { VRH_GUN2, VRH_POUCH, VRH_GUN3, VRH_GUN1, VRH_THROW };
 
 /* Haptic pulses per physical hand: amplitude 0..1 (scaled by the rumble strength setting),
  * duration in seconds. Swap and empty are two pulses, VRH_PULSE_GAP60 apart. */
@@ -123,6 +147,7 @@ static s32 sInitPending = 1;   /* fill the holsters at the next entry point (vrH
 static s32 sForceApply;        /* the next tick equips the core's weapon even if unchanged */
 static s32 sWasOn;             /* holsters (VrManualReloading) seen on since the tick last saw them off */
 static s32 sPausePending;      /* the game paused since the last tick */
+static bool s_TuneOffsetsInit = false;
 
 static s32 vrHolsterFullMenuOpen(void);
 static s32 sPref;              /* VrLeftHandedPref at the last tick */
@@ -155,8 +180,15 @@ static s32 sButtonZone[2];
 /* The grab (vrHolsterGrabEdge): each physical hand's grip last call, and the hand whose press
  * asked for the grab, -1 none */
 static s32 sGrabPrev[2] = { 1, 1 };
+static s32 sUseGripPrev[2] = { 1, 1 };
 static s32 sGrabHand = -1;
+static s32 sGrabTryFrame = -1;
+int VrActivateButton = VR_ACTIVATE_B_BUTTON;
+f32 VrHolsterChestZ = 0.0f;
+f32 VrHolsterShouldersZ = 0.0f;
+f32 VrHolsterHipsY = 0.0f;
 static s32 sCrateHintShown;    /* the grab hint was shown this level (vrHolsterCrateHint) */
+static s32 sBikeHintShown;     /* the hoverbike hint was shown this level (vrHolsterBikeHint) */
 static s32 sHudId = -1;         /* the holster's last HUD message (vrHolsterHud), -1 none */
 
 /* The grab hint looks for a grabbable object every this many frames */
@@ -234,7 +266,7 @@ bool vrHolsterIsG5Detonator(s32 weaponnum)
 s32 vrHolsterSlotOf(s32 weaponnum)
 {
 	if (vrHolsterIsGun(weaponnum)) {
-		return VRH_GUN1;
+		return weaponHasFlag(weaponnum, WEAPONFLAG_DUALWIELD) ? VRH_GUN1 : VRH_GUN3;
 	}
 
 	if (vrHolsterIsG5Detonator(weaponnum)) {
@@ -254,17 +286,21 @@ s32 vrHolsterSlotOf(s32 weaponnum)
 	case WEAPON_HORIZONSCANNER:
 	case WEAPON_ECMMINE: /* thrown, but a mission gadget: the chest (user, checkpoint C run 2) */
 	case WEAPON_COMMSRIDER: /* the same, held at the hand as the door decoder (g_VrHeldFits) */
-		return VRH_POUCH;
 	case WEAPON_NIGHTVISION: /* the devices (vrHolsterIsDevice): held, the trigger toggles them */
 	case WEAPON_XRAYSCANNER:
 	case WEAPON_IRSCANNER:
 	case WEAPON_RTRACKER:
+	case WEAPON_PRESIDENTSCANNER:
 	case WEAPON_CLOAKINGDEVICE:
 	case WEAPON_EYESPY:
-		return VRH_POUCH;
 	case WEAPON_TRACERBUG:
 	case WEAPON_TARGETAMPLIFIER:
-		return VRH_THROW;
+	case WEAPON_SUICIDEPILL:
+	case WEAPON_MPSHIELD:
+#if VERSION >= VERSION_NTSC_1_0
+	case WEAPON_SHIELDTECHITEM:
+#endif
+		return VRH_POUCH;
 	}
 
 	if (weaponnum > WEAPON_UNARMED && weaponnum <= WEAPON_SUICIDEPILL
@@ -275,12 +311,19 @@ s32 vrHolsterSlotOf(s32 weaponnum)
 	return -1;
 }
 
-/* Slot i takes weaponnum: a gun for any gun holster, else the slot's own kind */
+/* Slot i takes weaponnum: one-handed dual-wield guns for GUN1/GUN2, heavy guns for GUN3, else item's own kind */
 static s32 vrHolsterFitsSlot(s32 weaponnum, s32 i)
 {
+	if (i == VRH_GUN1 || i == VRH_GUN2) {
+		return vrHolsterIsGun(weaponnum) && weaponHasFlag(weaponnum, WEAPONFLAG_DUALWIELD);
+	}
+	if (i == VRH_GUN3) {
+		return vrHolsterIsGun(weaponnum) && !weaponHasFlag(weaponnum, WEAPONFLAG_DUALWIELD);
+	}
+
 	s32 kind = vrHolsterSlotOf(weaponnum);
 
-	return kind >= 0 && kind == (i < VRH_NUM_GUNS ? VRH_GUN1 : i);
+	return kind >= 0 && kind == i;
 }
 
 /* The inventory lists weaponnum (the menus' list: invGetWeaponNumByIndex, props with a weapon's
@@ -306,6 +349,8 @@ static s32 vrHolsterInvLists(s32 weaponnum)
  * counts (AMMOFLAG_EQUIPPEDISRESERVE: bgunGetAmmoCount adds the hands' loaded rounds to the
  * reserve, as the used-up check in bgunTickGameplay does). For the fill
  * and sync of the item slots, the A/X steps and the hold-A/X menus. */
+static s32 vrHolsterCountPlacedRemoteMines(struct prop *prop);
+
 static s32 vrHolsterUsable(s32 weaponnum)
 {
 	struct weapon *weapon;
@@ -323,6 +368,9 @@ static s32 vrHolsterUsable(s32 weaponnum)
 		weapon = weaponFindById(weaponnum);
 
 		if (weapon && weapon->ammos[0] && bgunGetAmmoCount(weapon->ammos[0]->type) <= 0) {
+			if (weaponnum == WEAPON_REMOTEMINE && vrHolsterCountPlacedRemoteMines(g_Vars.activeprops) > 0) {
+				return 1;
+			}
 			return 0;
 		}
 	}
@@ -396,7 +444,7 @@ static s32 vrHolsterPoseIndex(s32 p)
 /* PD-VRR name of a slot */
 static const char *vrHolsterSlotName(s32 i)
 {
-	return i == VRH_GUN1 ? "gun 1" : i == VRH_GUN2 ? "gun 2" : i == VRH_GUN3 ? "gun 3"
+	return i == VRH_GUN1 ? "one-handed 1" : i == VRH_GUN2 ? "one-handed 2" : i == VRH_GUN3 ? "two-handed"
 		: i == VRH_POUCH ? "gadgets" : i == VRH_THROW ? "throwables" : "none";
 }
 
@@ -448,6 +496,7 @@ static s32 vrHolsterZoneSlot(s32 zone)
 static void vrHolsterApplyLayout(const char *why)
 {
 	if (vrhSetLayout(&sState, VrHolsterLayout)) {
+		s_TuneOffsetsInit = false;
 		VRH_DIAG("holster layout: %s: hip %d shoulder %d chest %d rhip %d lshoulder %d", why,
 				sState.layout[VRH_ZONE_HIP], sState.layout[VRH_ZONE_SHOULDER], sState.layout[VRH_ZONE_CHEST],
 				sState.layout[VRH_ZONE_RHIP], sState.layout[VRH_ZONE_LSHOULDER]);
@@ -487,32 +536,38 @@ static void vrHolsterFillItems(const char *why)
 static void vrHolsterFill(void)
 {
 	s32 guns[VRH_NUM_GUNS] = { WEAPON_NONE, WEAPON_NONE, WEAPON_NONE };
-	s32 count = WEAPON_PSYCHOSISGUN - WEAPON_FALCON2 + 1;
-	s32 i, k, w;
+	s32 w;
 
-	if (vrHolsterIsGun(g_DefaultWeapons[HAND_RIGHT]) && vrHolsterOwns(g_DefaultWeapons[HAND_RIGHT])) {
+	if (vrHolsterIsGun(g_DefaultWeapons[HAND_RIGHT]) && weaponHasFlag(g_DefaultWeapons[HAND_RIGHT], WEAPONFLAG_DUALWIELD) && vrHolsterOwns(g_DefaultWeapons[HAND_RIGHT])) {
 		guns[0] = g_DefaultWeapons[HAND_RIGHT];
 	} else {
 		for (w = WEAPON_FALCON2; w <= WEAPON_PSYCHOSISGUN; w++) {
-			if (vrHolsterIsGun(w) && vrHolsterOwns(w)) {
+			if (vrHolsterIsGun(w) && weaponHasFlag(w, WEAPONFLAG_DUALWIELD) && vrHolsterOwns(w)) {
 				guns[0] = w;
 				break;
 			}
 		}
 	}
 
-	if (guns[0] != WEAPON_NONE) {
-		for (i = 1, k = 1; i < count && k < VRH_NUM_GUNS; i++) {
-			w = WEAPON_FALCON2 + (guns[0] - WEAPON_FALCON2 + i) % count;
+	if (guns[0] != WEAPON_NONE && invHasDoubleWeaponIncAllGuns(guns[0], guns[0])) {
+		guns[1] = guns[0];
+	} else {
+		guns[1] = WEAPON_NONE;
+	}
 
-			if (vrHolsterIsGun(w) && vrHolsterOwns(w)) {
-				guns[k++] = w;
+	if (vrHolsterIsGun(g_DefaultWeapons[HAND_RIGHT]) && !weaponHasFlag(g_DefaultWeapons[HAND_RIGHT], WEAPONFLAG_DUALWIELD) && vrHolsterOwns(g_DefaultWeapons[HAND_RIGHT])) {
+		guns[2] = g_DefaultWeapons[HAND_RIGHT];
+	} else {
+		for (w = WEAPON_FALCON2; w <= WEAPON_PSYCHOSISGUN; w++) {
+			if (vrHolsterIsGun(w) && !weaponHasFlag(w, WEAPONFLAG_DUALWIELD) && vrHolsterOwns(w)) {
+				guns[2] = w;
+				break;
 			}
 		}
 	}
 
 	vrhInit(&sState, guns[0], guns[1], vrHolsterPrefSide());
-	vrhOnPickup(&sState, guns[2]);
+	sState.holster[VRH_GUN3] = guns[2];
 	vrHolsterApplyLayout("fill");
 	vrHolsterFillItems("fill");
 	vrHolsterSetMode(VrLeftHandedPref);
@@ -613,6 +668,15 @@ static void vrHolsterSyncInventory(void)
 			}
 			sState.held[emptyHand] = -1;
 			lost = 1;
+		}
+	}
+
+	// Keep One-Handed 2 in sync with One-Handed 1 pair availability
+	if (sState.holster[VRH_GUN1] != WEAPON_NONE && invHasDoubleWeaponIncAllGuns(sState.holster[VRH_GUN1], sState.holster[VRH_GUN1])) {
+		sState.holster[VRH_GUN2] = sState.holster[VRH_GUN1];
+	} else {
+		if (sState.held[VRH_L] != VRH_GUN2 && sState.held[VRH_R] != VRH_GUN2) {
+			sState.holster[VRH_GUN2] = WEAPON_NONE;
 		}
 	}
 
@@ -775,24 +839,35 @@ static f32 vrHolsterSegmentDist(const f32 *pos, const f32 *a, const f32 *b)
 	return sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
 }
 
+static const f32 sHolsterStarts[VRH_NUM_ZONES - 1][3] = {
+	{ VRH_HIP_X, VRH_HIP_Y, VRH_HIP_Z },
+	{ VRH_SHOULDER_X, VRH_SHOULDER_Y, VRH_SHOULDER_Z },
+	{ VRH_CHEST_X, VRH_CHEST_Y, VRH_CHEST_Z },
+	{ VRH_RHIP_X, VRH_RHIP_Y, VRH_RHIP_Z },
+	{ VRH_LSHOULDER_X, VRH_LSHOULDER_Y, VRH_LSHOULDER_Z },
+};
+
+/* Visual anchors for holster rendering in vrHolsterRender: keeps weapon positions intact
+ * even when detection zone segments are adjusted. */
+static const f32 sHolsterVisualStarts[VRH_NUM_ZONES - 1][3] = {
+	{ VRH_HIP_X, VRH_HIP_Y, VRH_HIP_Z },
+	{ VRH_SHOULDER_X, VRH_SHOULDER_Y, VRH_SHOULDER_Z },
+	{ 0.0f, -25.0f, -5.0f },
+	{ VRH_RHIP_X, VRH_RHIP_Y, VRH_RHIP_Z },
+	{ VRH_LSHOULDER_X, VRH_LSHOULDER_Y, VRH_LSHOULDER_Z },
+};
+
 /* The zone of a controller origin (gCtrlPos frame): the nearest zone (distance to its segment, or
  * a shoulder's point) within its own radius. dist, if not NULL, gets the distance to the hip,
  * shoulder, chest, right hip and left shoulder (zone order). */
 static s32 vrHolsterZone(const f32 *pos, f32 *dist)
 {
-	static const f32 starts[VRH_NUM_ZONES - 1][3] = {
-		{ VRH_HIP_X, VRH_HIP_Y, VRH_HIP_Z },
-		{ VRH_SHOULDER_X, VRH_SHOULDER_Y, VRH_SHOULDER_Z },
-		{ VRH_CHEST_X, VRH_CHEST_Y, VRH_CHEST_Z },
-		{ VRH_RHIP_X, VRH_RHIP_Y, VRH_RHIP_Z },
-		{ VRH_LSHOULDER_X, VRH_LSHOULDER_Y, VRH_LSHOULDER_Z },
-	};
 	static const f32 ends[VRH_NUM_ZONES - 1][3] = {
 		{ VRH_HIP_X2, VRH_HIP_Y2, VRH_HIP_Z2 },
-		{ VRH_SHOULDER_X, VRH_SHOULDER_Y, VRH_SHOULDER_Z },
+		{ VRH_SHOULDER_X2, VRH_SHOULDER_Y2, VRH_SHOULDER_Z2 },
 		{ VRH_CHEST_X2, VRH_CHEST_Y2, VRH_CHEST_Z2 },
 		{ VRH_RHIP_X2, VRH_RHIP_Y2, VRH_RHIP_Z2 },
-		{ VRH_LSHOULDER_X, VRH_LSHOULDER_Y, VRH_LSHOULDER_Z },
+		{ VRH_LSHOULDER_X2, VRH_LSHOULDER_Y2, VRH_LSHOULDER_Z2 },
 	};
 	static const s32 zones[VRH_NUM_ZONES - 1] = {
 		VRH_ZONE_HIP, VRH_ZONE_SHOULDER, VRH_ZONE_CHEST, VRH_ZONE_RHIP, VRH_ZONE_LSHOULDER,
@@ -810,16 +885,32 @@ static s32 vrHolsterZone(const f32 *pos, f32 *dist)
 		/* vrBodyPoint is linear (a mirror and a rotation), so the segment's ends map to the
 		 * segment's ends */
 		if (zones[i] == VRH_ZONE_CHEST) {
-			/* In the body frame with x scaled: the chest's segment is at x 0, so the mirror
+			/* In the body frame with x and forward z scaled: the chest's segment is at x 0, so the mirror
 			 * does not move it */
 			f32 body[3];
+			f32 cstart[3] = { sHolsterStarts[i][0], sHolsterStarts[i][1], sHolsterStarts[i][2] - VrHolsterChestZ };
+			f32 cend[3]   = { ends[i][0], ends[i][1], ends[i][2] - VrHolsterChestZ };
 
 			vrBodyLocal(pos, body);
 			body[0] *= VRH_CHEST_XSCALE;
-			len = vrHolsterSegmentDist(body, starts[i], ends[i]);
+			if (body[2] < cstart[2]) {
+				body[2] = cstart[2] + (body[2] - cstart[2]) * VRH_CHEST_ZSCALE;
+			}
+			len = vrHolsterSegmentDist(body, cstart, cend);
 		} else {
-			vrBodyPoint(starts[i], a);
-			vrBodyPoint(ends[i], b);
+			f32 sa[3] = { sHolsterStarts[i][0], sHolsterStarts[i][1], sHolsterStarts[i][2] };
+			f32 sb[3] = { ends[i][0], ends[i][1], ends[i][2] };
+
+			if (zones[i] == VRH_ZONE_SHOULDER || zones[i] == VRH_ZONE_LSHOULDER) {
+				sa[2] -= VrHolsterShouldersZ;
+				sb[2] -= VrHolsterShouldersZ;
+			} else if (zones[i] == VRH_ZONE_HIP || zones[i] == VRH_ZONE_RHIP) {
+				sa[1] += VrHolsterHipsY;
+				sb[1] += VrHolsterHipsY;
+			}
+
+			vrBodyPoint(sa, a);
+			vrBodyPoint(sb, b);
 			len = vrHolsterSegmentDist(pos, a, b);
 		}
 
@@ -873,16 +964,10 @@ static s32 vrHolsterGunSideBusy(void)
 	return vrReloadHoldsSwitch() || vrHolsterItemBusy();
 }
 
-/* The tick's reloading input: vrHolsterGunSideBusy, and with a pair (the free hand holds the other
- * copy, parked or not) any reload under way (vrReloadBusy), so the copy parks for the whole reload
- * (rule 33) and comes back only after it (rule 9): the free hand stays free to fetch the clip. The
- * whole reload runs to the rack (vrReloadMidReload): vrReloadBusy leaves out a gun that only waits
- * for its rack, so the copy came back with the clip seated, in the hand that racks (the user: "the
- * other hands magsec comes back after the clip is entered but before the rack") */
+/* The tick's reloading input: vrHolsterGunSideBusy */
 static s32 vrHolsterTickReloading(void)
 {
-	return vrHolsterGunSideBusy()
-		|| ((vrReloadBusy() || vrReloadMidReload(HAND_RIGHT)) && sState.held[1 - sState.gunside] >= 0);
+	return vrHolsterGunSideBusy();
 }
 
 static void vrHolsterBuildInput(struct vrhinput *in, s32 forcepause)
@@ -985,7 +1070,7 @@ static void vrHolsterApplyYFlip(s32 paused)
 		return;
 	}
 
-	if (vrReloadBusy()) {
+	if (vrReloadHoldsSwitch()) {
 		why = "the gun side's gun is mid-reload";
 	} else if (vrReloadWaitsForRack(HAND_RIGHT)) {
 		why = "the gun side's gun waits for its rack or slap";
@@ -1034,7 +1119,9 @@ static void vrHolsterSaveHands(s32 *oldheld, s32 *oldparked)
  * it can be an item and a gun parked behind it (core rule 39). */
 static s32 vrHolsterIsPair(const s32 *held)
 {
-	return held[VRH_L] >= 0 && held[VRH_L] == held[VRH_R];
+	return held[VRH_L] >= 0 && (held[VRH_L] == held[VRH_R]
+		|| (held[VRH_L] == VRH_GUN1 && held[VRH_R] == VRH_GUN2)
+		|| (held[VRH_L] == VRH_GUN2 && held[VRH_R] == VRH_GUN1));
 }
 
 /* An item slot: gadgets or throwables */
@@ -1216,6 +1303,7 @@ void vrHolsterReset(void)
 		return;
 	}
 
+	vrHolsterResetModels();
 	vrHolsterSetMode(VrLeftHandedPref);
 	vrhInit(&sState, WEAPON_NONE, WEAPON_NONE, vrHolsterPrefSide());
 	vrHolsterApplyLayout("reset");
@@ -1236,6 +1324,7 @@ void vrHolsterReset(void)
 		sPulse2[p] = 0;
 		sFaceDown[p] = 0;
 		sGrabPrev[p] = 1; /* a grip held through a level start or death is not a press */
+		sUseGripPrev[p] = 1;
 		sZoneBlank[p] = VRH_ZONE_NONE;
 		sButtonZone[p] = VRH_ZONE_NONE;
 	}
@@ -1244,6 +1333,7 @@ void vrHolsterReset(void)
 	sFaceFrame = -10;
 	sGrabHand = -1;
 	sCrateHintShown = 0;
+	sBikeHintShown = 0;
 	/* hudmsgsReset restarts the ids at a level start. A new life (playerStartNewLife) clears it too,
 	 * mid-level: the first holster message after a respawn may wait once behind the last one. */
 	sHudId = -1;
@@ -1284,6 +1374,28 @@ void vrHolsterCrateHint(void)
 	sCrateHintShown = 1;
 	vrHolsterHud(text);
 	VRH_DIAG("hint: crate");
+}
+
+bool vrHolsterBikeHintDue(void)
+{
+	return vrHolsterActive() && !sBikeHintShown && g_Vars.lvframenum % VRH_CRATE_HINT_FRAMES == 0;
+}
+
+void vrHolsterBikeHint(void)
+{
+	static char text[96];
+	const char *btn = (VrActivateButton == VR_ACTIVATE_B_BUTTON) ? "B"
+	                : (VrActivateButton == VR_ACTIVATE_A_BUTTON) ? "A"
+	                                                             : "Grip";
+
+	if (!vrHolsterActive() || sBikeHintShown) {
+		return;
+	}
+
+	sBikeHintShown = 1;
+	sprintf(text, "Double-press the %s button to get on the hoverbike.", btn);
+	vrHolsterHud(text);
+	VRH_DIAG("hint: bike (%s)", btn);
 }
 
 void vrHolsterDiagLine(const char *text)
@@ -1463,7 +1575,18 @@ void vrHolsterOnPickup(s32 weaponnum)
 	}
 
 	vrHolsterEnsureFilled();
-	vrhOnPickup(&sState, weaponnum);
+	if (weaponHasFlag(weaponnum, WEAPONFLAG_DUALWIELD)) {
+		if (sState.holster[VRH_GUN1] == WEAPON_NONE) {
+			sState.holster[VRH_GUN1] = weaponnum;
+		}
+		if (sState.holster[VRH_GUN1] == weaponnum && invHasDoubleWeaponIncAllGuns(weaponnum, weaponnum)) {
+			sState.holster[VRH_GUN2] = weaponnum;
+		}
+	} else {
+		if (sState.holster[VRH_GUN3] == WEAPON_NONE) {
+			sState.holster[VRH_GUN3] = weaponnum;
+		}
+	}
 }
 
 /* The HUD line "<name>: <what>" for a pause-menu item pick: the body spot of the slot it went to
@@ -1513,7 +1636,7 @@ bool vrHolsterOnMenuPick(s32 weaponnum)
 
 	/* A gadget or throwable goes to its slot and not into a hand (user decision): the next grip
 	 * there takes it. The hands are empty after the pause. A mine at 0 rounds is not taken. */
-	if (slot != VRH_GUN1) {
+	if (slot == VRH_POUCH || slot == VRH_THROW) {
 		s32 from = sState.holster[slot];
 		s32 ok = vrHolsterUsable(weaponnum) && vrhSetItem(&sState, slot, weaponnum);
 
@@ -1532,7 +1655,12 @@ bool vrHolsterOnMenuPick(s32 weaponnum)
 
 	old[VRH_L] = sState.parked[VRH_L];
 	old[VRH_R] = sState.parked[VRH_R];
-	vrhOnMenuPick(&sState, weaponnum);
+	if (slot == VRH_GUN1) {
+		sState.holster[VRH_GUN1] = weaponnum;
+		sState.holster[VRH_GUN2] = invHasDoubleWeaponIncAllGuns(weaponnum, weaponnum) ? weaponnum : WEAPON_NONE;
+	} else if (slot == VRH_GUN3) {
+		sState.holster[VRH_GUN3] = weaponnum;
+	}
 	vrHolsterNoteParks(old, "menu pick");
 	vrhWeapon(&sState, &weapon, &dual);
 	vrHolsterEquip(weapon, dual);
@@ -1583,6 +1711,9 @@ static void vrHolsterApplyHand(s32 p, s32 oldside, const s32 *oldheld, const s32
 static s32 vrHolsterNextItem(s32 i)
 {
 	s32 n = invGetCount();
+	if (i == VRH_GUN2) {
+		i = VRH_GUN1;
+	}
 	s32 start = sState.holster[i] != WEAPON_NONE ? sState.holster[i] : g_Vars.currentplayer->gunctrl.weaponnum;
 	s32 from = -1;
 	s32 j, k, w, g, other;
@@ -1605,7 +1736,7 @@ static s32 vrHolsterNextItem(s32 i)
 		other = 0;
 
 		for (g = VRH_GUN1; g < VRH_NUM_GUNS && i < VRH_NUM_GUNS; g++) {
-			if (g != i && w == sState.holster[g]) {
+			if (g != i && !(i == VRH_GUN1 && g == VRH_GUN2) && !(i == VRH_GUN2 && g == VRH_GUN1) && w == sState.holster[g]) {
 				other = 1;
 			}
 		}
@@ -1623,6 +1754,9 @@ static s32 vrHolsterNextItem(s32 i)
  * pulses */
 static void vrHolsterStep(s32 p, s32 i)
 {
+	if (i == VRH_GUN2) {
+		i = VRH_GUN1;
+	}
 	s32 from = sState.holster[i];
 	s32 weapon = vrHolsterNextItem(i);
 	s32 oldside = sState.gunside;
@@ -1637,6 +1771,10 @@ static void vrHolsterStep(s32 p, s32 i)
 				sState.held[VRH_R], vrReloadHoldsSwitch(), vrHolsterItemBusy());
 		vrHolsterBuzzRefused(p);
 		return;
+	}
+
+	if (i == VRH_GUN1) {
+		sState.holster[VRH_GUN2] = invHasDoubleWeaponIncAllGuns(weapon, weapon) ? weapon : WEAPON_NONE;
 	}
 
 	VRH_DIAG("button: %c tap, zone %s: step %d -> %d, held %d/%d -> %d/%d, gun side %c -> %c",
@@ -1662,13 +1800,17 @@ static s32 vrHolsterZoneKind(s32 zone)
 {
 	s32 i = vrHolsterZoneSlot(zone);
 
-	return vrHolsterIsItemSlot(i) ? i : VRH_GUN1;
+	if (i == VRH_GUN2) {
+		return VRH_GUN1;
+	}
+
+	return i >= 0 ? i : VRH_GUN1;
 }
 
 /* PD-VRR name of a kind (vrHolsterZoneKind) */
 static const char *vrHolsterKindName(s32 kind)
 {
-	return kind == VRH_POUCH ? "gadget" : kind == VRH_THROW ? "throwable" : "gun";
+	return kind == VRH_POUCH ? "gadget" : kind == VRH_THROW ? "throwable" : kind == VRH_GUN3 ? "two-handed" : "one-handed";
 }
 
 /* The inventory has a usable weapon of a kind (a slot, VRH_GUN1 for guns): the menu of that kind
@@ -1698,6 +1840,8 @@ bool vrHolsterFaceButtons(bool allowed, bool detonating)
 	if (!vrHolsterActive()) {
 		sFaceDown[VRH_L] = 0;
 		sFaceDown[VRH_R] = 0;
+		sUseGripPrev[VRH_L] = 1;
+		sUseGripPrev[VRH_R] = 1;
 		sMenuHand = -1;
 		return false;
 	}
@@ -1722,7 +1866,7 @@ bool vrHolsterFaceButtons(bool allowed, bool detonating)
 			if (allowed && !detonating && sFaceDown[p] > 0) {
 				if (vrHolsterZoneSlot(zone) >= 0) {
 					vrHolsterStep(p, vrHolsterZoneSlot(zone));
-				} else {
+				} else if (VrActivateButton == VR_ACTIVATE_A_BUTTON) {
 					VRH_DIAG("button: %c tap, zone %s: use", "LR"[p], vrHolsterZoneName(zone));
 					use = true;
 				}
@@ -1771,6 +1915,24 @@ bool vrHolsterFaceButtons(bool allowed, bool detonating)
 			} else {
 				sFaceDown[p] += g_Vars.lvupdate60;
 			}
+		}
+
+		{
+			s32 grip = get_button_state(vrHolsterLogical(p), "grip") ? 1 : 0;
+
+			if (VrActivateButton == VR_ACTIVATE_GRIP && grip && !sUseGripPrev[p]
+					&& !(player->bondmovemode == MOVEMODE_BIKE && sGrabTryFrame == g_Vars.lvframe60)) {
+				if (allowed && !detonating && player->activemenumode == AMMODE_CLOSED
+						&& vrHolsterZoneSlot(zone) < 0
+						&& sZoneBlank[p] == VRH_ZONE_NONE
+						&& player->bondmovemode != MOVEMODE_GRAB
+						&& !(vrHolsterPoseIndex(p) == 0 && (vrReloadFreeHandInRack() || vrReloadFreeHandAtAmmo()))) {
+					VRH_DIAG("grip: %c press, zone %s: use", "LR"[p], vrHolsterZoneName(zone));
+					use = true;
+				}
+			}
+
+			sUseGripPrev[p] = grip;
 		}
 	}
 
@@ -1847,6 +2009,9 @@ bool vrHolsterOnMenuPickHand(s32 weaponnum)
 			"LR"[sState.gunside], vrHolsterGunSideBusy());
 
 	if (ok) {
+		if (weaponHasFlag(weaponnum, WEAPONFLAG_DUALWIELD)) {
+			sState.holster[VRH_GUN2] = invHasDoubleWeaponIncAllGuns(weaponnum, weaponnum) ? weaponnum : WEAPON_NONE;
+		}
 		vrHolsterApplyHand(p, oldside, oldheld, oldparked, 0, "menu pick");
 	} else {
 		vrHolsterBuzzRefused(p);
@@ -1881,8 +2046,10 @@ s32 vrHolsterGrabEdge(void)
 			 * as it is while the gun waits for a grip's rack, which vrReloadBusy no longer counts) */
 			if (sGrabHand < 0 && edge == 0 && sState.held[p] < 0 && !vrReloadBusy()
 					&& !vrReloadNeedsGripRack(HAND_RIGHT)
+					&& g_Vars.currentplayer->bondmovemode == MOVEMODE_WALK
 					&& vrCtrlPoseGood(vrHolsterPoseIndex(p)) && zone == VRH_ZONE_NONE) {
 				sGrabHand = p;
+				sGrabTryFrame = g_Vars.lvframe60;
 				edge = 1;
 			}
 		} else if (!grip && sGrabPrev[p] && p == sGrabHand) {
@@ -2108,6 +2275,35 @@ static s32 vrHolsterSpotIndex(s32 spot)
 	return (VrLeftHandedPref ? left : right)[spot] - 1;
 }
 
+s32 vrHolsterZoneSpot(s32 zone)
+{
+	s32 spot;
+
+	for (spot = 0; spot < VRH_NUM_SPOTS; spot++) {
+		if (vrHolsterSpotIndex(spot) == zone - 1) {
+			return spot;
+		}
+	}
+
+	return -1;
+}
+
+bool vrHolsterSpotShowModelGet(s32 spot)
+{
+	if (spot >= 0 && spot < VRH_NUM_SPOTS) {
+		return VrHolsterSpotShowModel[spot];
+	}
+
+	return true;
+}
+
+void vrHolsterSpotShowModelSet(s32 spot, bool show)
+{
+	if (spot >= 0 && spot < VRH_NUM_SPOTS) {
+		VrHolsterSpotShowModel[spot] = show;
+	}
+}
+
 s32 vrHolsterLayoutGet(s32 spot)
 {
 	s32 k = vrHolsterSpotIndex(spot);
@@ -2222,4 +2418,1552 @@ bool vrHolsterDeviceTrigger(void)
 	VRH_DIAG("device: weapon %d %s by the trigger", weaponnum, on ? "on" : "off");
 
 	return false;
+}
+
+struct vrholstermodel {
+	s32 weaponnum;
+	u16 fileid;
+	struct model model;
+	u32 *rwdatas;
+	s32 rwdatalen;
+};
+
+static struct vrholstermodel sHolsterModels[VRH_NUM_SLOTS];
+static struct modeldef *sCachedModeldefs[128];
+
+void vrHolsterResetModels(void)
+{
+	s32 i;
+	for (i = 0; i < VRH_NUM_SLOTS; i++) {
+		if (sHolsterModels[i].rwdatas != NULL) {
+			free(sHolsterModels[i].rwdatas);
+			sHolsterModels[i].rwdatas = NULL;
+		}
+		sHolsterModels[i].weaponnum = WEAPON_NONE;
+		sHolsterModels[i].fileid = 0;
+		sHolsterModels[i].rwdatalen = 0;
+		memset(&sHolsterModels[i].model, 0, sizeof(struct model));
+	}
+	memset(sCachedModeldefs, 0, sizeof(sCachedModeldefs));
+}
+
+static u16 vrHolsterGetFileIdOfWeapon(s32 weaponnum)
+{
+	struct weapon *weapon;
+
+	if (weaponnum <= WEAPON_NONE) {
+		return 0;
+	}
+
+	weapon = weaponFindById(weaponnum);
+
+	if (weaponnum == WEAPON_MAULER) {
+		return FILE_GSKPISTOL;
+	}
+
+	if (weaponnum == WEAPON_ROCKETLAUNCHER) {
+		return FILE_GDYROCKET;
+	}
+
+	if (weapon != NULL && weapon->hi_model != 0) {
+		return weapon->hi_model;
+	}
+
+	switch (weaponnum) {
+	case WEAPON_FARSIGHT:        return FILE_GZ2020;
+	case WEAPON_ROCKETLAUNCHER:  return FILE_GDYROCKET;
+	case WEAPON_COMBATBOOST:
+	case WEAPON_SUICIDEPILL:     return FILE_PCHRSPEEDPILL;
+	case WEAPON_BRIEFCASE:
+	case WEAPON_BRIEFCASE2:
+	case WEAPON_SUITCASE:        return FILE_PCHRBRIEFCASE;
+	case WEAPON_NIGHTVISION:
+	case WEAPON_XRAYSCANNER:     return FILE_PXRAYSPECS;
+	case WEAPON_IRSCANNER:       return FILE_GIRSCANNER;
+	case WEAPON_EYESPY:          return FILE_CEYESPY;
+	case WEAPON_DOORDECODER:     return FILE_PCHRDOORDECODER;
+	case WEAPON_DATAUPLINK:      return FILE_GCOMMSUPLINK;
+	case WEAPON_TRACERBUG:       return FILE_PCHRBUG;
+	case WEAPON_ECMMINE:         return FILE_GECMMINE;
+	case WEAPON_CLOAKINGDEVICE:  return FILE_PCHRCLOAKER;
+	case WEAPON_HORIZONSCANNER:  return FILE_PBINOCULARS;
+	case WEAPON_COMMSRIDER:      return FILE_PCHRBUG;
+	case WEAPON_TARGETAMPLIFIER: return FILE_PTARGETAMP;
+	default:
+		break;
+	}
+	return 0;
+}
+
+static void vrHolsterGetWeaponGripOffset(s32 weaponnum, struct coord *out)
+{
+	out->x = 0.0f;
+	out->y = 0.0f;
+	out->z = 0.0f;
+
+	switch (weaponnum) {
+	// 20 cm plus bas
+	case WEAPON_MAGSEC4:
+	case WEAPON_DY357MAGNUM:
+	case WEAPON_DY357LX:
+	case WEAPON_RCP120:
+	case WEAPON_SHOTGUN:
+	case WEAPON_SNIPERRIFLE:
+	case WEAPON_FARSIGHT:
+	case WEAPON_DEVASTATOR:
+	case WEAPON_TRANQUILIZER:
+	case WEAPON_PSYCHOSISGUN:
+	case WEAPON_LASER:
+	case WEAPON_PP9I:
+	case WEAPON_CC13:
+	case WEAPON_KL01313:
+	case WEAPON_KF7SPECIAL:
+	case WEAPON_ZZT:
+	case WEAPON_DMC:
+	case WEAPON_AR53:
+	case WEAPON_RCP45:
+		out->z = -20.0f;
+		break;
+
+	// 20 cm plus haut
+	case WEAPON_CMP150:
+	case WEAPON_CYCLONE:
+		out->z = 20.0f;
+		break;
+
+	// 30 cm plus haut
+	case WEAPON_DRAGON:
+	case WEAPON_SUPERDRAGON:
+		out->z = 30.0f;
+		break;
+
+	// 20 cm vers la gauche
+	case WEAPON_K7AVENGER:
+		out->x = -20.0f;
+		break;
+
+	case WEAPON_EYESPY:
+		out->x = -14.5f;
+		out->y = 73.5f;
+		out->z = -0.5f;
+		break;
+
+	default:
+		break;
+	}
+}
+
+#if 0 // Disabled: holster keyboard tuning (F1-F5)
+static s32 s_TuneSelectedSlot = VRH_GUN3; // default selection: Two-Handed (Chest)
+#endif
+static struct coord s_HolsterTuneOffsets[VRH_NUM_SLOTS][128];
+static struct coord s_HolsterTuneRot[VRH_NUM_SLOTS][128];
+
+static void vrHolsterGetDefaultTuneRot(s32 slot, s32 weaponnum, struct coord *out)
+{
+	s32 zone = vrHolsterSlotZone(slot);
+
+	out->x = 0.0f;
+	out->y = 0.0f;
+	out->z = 0.0f;
+
+	// Gadgets placed in hip holsters (left or right)
+	if (slot == VRH_POUCH && (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP)) {
+		bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+		if (isRightHip) {
+			switch (weaponnum) {
+			case WEAPON_EYESPY:
+				out->x = (f32)M_PI;         // 180 deg
+				out->y = (f32)M_PI;         // 180 deg
+				out->z = (f32)M_PI * 1.25f; // 225 deg
+				return;
+			case WEAPON_COMMSRIDER:
+			case WEAPON_TRACERBUG:
+			case WEAPON_TARGETAMPLIFIER:
+				out->x = (f32)M_PI * 1.5f;  // 270 deg
+				out->z = (f32)M_PI * 0.25f; // 45 deg
+				return;
+			case WEAPON_EXPLOSIVES:
+			case WEAPON_ECMMINE:
+				out->x = (f32)M_PI * 0.5f;  // 90 deg
+				out->y = (f32)M_PI * 1.5f;  // 270 deg
+				out->z = (f32)M_PI * 1.75f; // 315 deg
+				return;
+			case WEAPON_AUTOSURGEON:
+				out->x = (f32)M_PI * 1.5f;  // 270 deg
+				out->z = (f32)M_PI * 0.25f; // 45 deg
+				return;
+			case WEAPON_HORIZONSCANNER:
+			case WEAPON_PRESIDENTSCANNER:
+			case WEAPON_CLOAKINGDEVICE:
+			case WEAPON_XRAYSCANNER:
+			case WEAPON_NIGHTVISION:
+			case WEAPON_IRSCANNER:
+			case WEAPON_RTRACKER:
+				out->z = (f32)M_PI * 0.25f; // 45 deg
+				return;
+			case WEAPON_SKEDARBOMB:
+				out->x = (f32)M_PI * 1.5f;  // 270 deg
+				return;
+			case WEAPON_DATAUPLINK:
+				out->x = (f32)M_PI;         // 180 deg
+				out->y = (f32)M_PI;         // 180 deg
+				out->z = (f32)M_PI * 1.25f; // 225 deg
+				return;
+			default:
+				break;
+			}
+		}
+		switch (weaponnum) {
+		case WEAPON_COMBATBOOST:
+			out->x = (f32)M_PI * 0.5f;  // 90 deg
+			out->y = (f32)M_PI;         // 180 deg
+			out->z = (f32)M_PI * 0.75f; // 135 deg
+			break;
+		case WEAPON_XRAYSCANNER:
+		case WEAPON_NIGHTVISION:
+		case WEAPON_IRSCANNER:
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			break;
+		case WEAPON_CLOAKINGDEVICE:
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			break;
+		case WEAPON_RTRACKER:
+		case WEAPON_PRESIDENTSCANNER:
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			break;
+		case WEAPON_COMMSRIDER:
+		case WEAPON_TRACERBUG:
+		case WEAPON_TARGETAMPLIFIER:
+			out->x = (f32)M_PI * 1.5f;  // 270 deg
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			break;
+		case WEAPON_EXPLOSIVES:
+			out->x = (f32)M_PI * 0.5f;  // 90 deg
+			out->y = (f32)M_PI * 1.5f;  // 270 deg
+			out->z = (f32)M_PI * 1.25f; // 225 deg
+			break;
+		case WEAPON_DATAUPLINK:
+			out->x = (f32)M_PI;         // 180 deg
+			out->y = (f32)M_PI;         // 180 deg
+			out->z = (f32)M_PI * 0.75f; // 135 deg
+			break;
+		case WEAPON_EYESPY:
+			out->x = (f32)M_PI;         // 180 deg
+			out->y = (f32)M_PI;         // 180 deg
+			out->z = (f32)M_PI * 0.75f; // 135 deg
+			break;
+		case WEAPON_ECMMINE:
+			out->x = (f32)M_PI * 0.5f;  // 90 deg
+			out->y = (f32)M_PI * 1.5f;  // 270 deg
+			out->z = (f32)M_PI * 1.25f; // 225 deg
+			break;
+		case WEAPON_DOORDECODER:
+			out->z = (f32)M_PI * 0.75f; // 135 deg
+			break;
+		case WEAPON_AUTOSURGEON:
+			out->x = (f32)M_PI * 1.5f;  // 270 deg
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			break;
+		case WEAPON_HORIZONSCANNER:
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			break;
+		case WEAPON_DISGUISE40:
+		case WEAPON_DISGUISE41:
+		case WEAPON_SUITCASE:
+			out->x = (f32)M_PI * 1.5f;  // 270 deg
+			out->y = (f32)M_PI * 0.5f;  // 90 deg
+			out->z = (f32)M_PI * 0.25f; // 45 deg
+			break;
+		default:
+			out->x = (f32)M_PI * 1.5f;  // 270 deg
+			break;
+		}
+		if (isRightHip) {
+			if (fabsf(out->z - (f32)M_PI * 0.25f) < 0.01f || fabsf(out->z - (f32)M_PI * 0.75f) < 0.01f) {
+				out->z += (f32)M_PI * 0.5f; // +90 deg (45 -> 135, 135 -> 225)
+			}
+		}
+		return;
+	}
+
+	// Throwables placed in hip holsters (left or right)
+	if (slot == VRH_THROW && (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP)) {
+		bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+		if (isRightHip) {
+			switch (weaponnum) {
+			case WEAPON_COMBATKNIFE:
+				out->x = (f32)M_PI * 0.5f;  // 90 deg
+				out->y = (f32)M_PI * 1.5f;  // 270 deg
+				out->z = (f32)M_PI * 1.75f; // 315 deg
+				return;
+			case WEAPON_TIMEDMINE:
+			case WEAPON_REMOTEMINE:
+			case WEAPON_PROXIMITYMINE:
+				out->x = 350.0f * ((f32)M_PI / 180.0f); // 350 deg
+				out->y = 0.0f;
+				out->z = (f32)M_PI * 0.25f; // 45 deg
+				return;
+			default:
+				break;
+			}
+		}
+		switch (weaponnum) {
+		case WEAPON_COMBATKNIFE:
+			out->x = (f32)M_PI * 0.5f;  // 90 deg
+			out->y = (f32)M_PI * 1.5f;  // 270 deg
+			out->z = (f32)M_PI * 1.25f; // 225 deg
+			return;
+		case WEAPON_GRENADE:
+		case WEAPON_NBOMB:
+			out->x = (f32)M_PI * 1.5f; // 270 deg
+			return;
+		case WEAPON_TIMEDMINE:
+		case WEAPON_REMOTEMINE:
+		case WEAPON_PROXIMITYMINE:
+			out->x = 350.0f * ((f32)M_PI / 180.0f); // 350 deg
+			out->y = 0.0f;
+			out->z = (f32)M_PI * 1.75f; // 315 deg
+			return;
+		default:
+			break;
+		}
+	}
+
+	// One-handed guns placed in Chest holster
+	if ((slot == VRH_GUN1 || slot == VRH_GUN2) && zone == VRH_ZONE_CHEST) {
+		return;
+	}
+
+	// Two-handed guns placed in hip holsters (left or right)
+	if (slot == VRH_GUN3 && (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP)) {
+		bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+		if (weaponnum == WEAPON_CROSSBOW || weaponnum == WEAPON_LASER) {
+			out->z = isRightHip ? ((f32)M_PI * 0.25f) : ((f32)M_PI * 1.75f); // 45 deg right, 315 deg left
+		}
+#define VR_TEST_TWOHANDED_HIP_ROTZ 1
+#if VR_TEST_TWOHANDED_HIP_ROTZ
+		out->z += (isRightHip ? 345.0f : 15.0f) * ((f32)M_PI / 180.0f);
+		if (out->z >= (f32)M_PI * 2.0f) {
+			out->z -= (f32)M_PI * 2.0f;
+		}
+#endif
+		return;
+	}
+
+	if (slot == VRH_GUN3 && weaponnum == WEAPON_CROSSBOW) {
+		out->z = (f32)M_PI * 0.5f; // 90 degrees rotation on local Z axis
+	} else if (slot == VRH_POUCH) {
+		if (zone == VRH_ZONE_CHEST) {
+			switch (weaponnum) {
+			case WEAPON_COMBATBOOST:
+				out->x = (f32)M_PI * 0.5f;  // 90 deg
+				out->y = (f32)M_PI * 1.25f; // 225 deg
+				out->z = (f32)M_PI * 1.5f;  // 270 deg
+				break;
+			case WEAPON_XRAYSCANNER:
+			case WEAPON_NIGHTVISION:
+			case WEAPON_IRSCANNER:
+				out->x = (f32)M_PI * 1.75f; // 315 deg
+				out->y = (f32)M_PI * 1.75f; // 315 deg
+				out->z = (f32)M_PI * 0.5f;  // 90 deg
+				break;
+			case WEAPON_CLOAKINGDEVICE:
+			case WEAPON_EXPLOSIVES:
+				out->z = (f32)M_PI * 0.5f;  // 90 deg
+				break;
+			case WEAPON_RTRACKER:
+			case WEAPON_PRESIDENTSCANNER:
+			case WEAPON_DATAUPLINK:
+			case WEAPON_HORIZONSCANNER:
+				out->y = (f32)M_PI * 1.75f; // 315 deg
+				out->z = (f32)M_PI * 0.5f;  // 90 deg
+				break;
+			case WEAPON_ECMMINE:
+				out->x = (f32)M_PI;         // 180 deg
+				out->y = (f32)M_PI * 1.75f; // 315 deg
+				out->z = (f32)M_PI * 1.5f;  // 270 deg
+				break;
+			case WEAPON_EYESPY:
+				out->x = (f32)M_PI * 1.5f;  // 270 deg
+				out->z = (f32)M_PI * 1.5f;  // 270 deg
+				break;
+			case WEAPON_DOORDECODER:
+				out->y = (f32)M_PI * 0.25f; // 45 deg
+				out->z = (f32)M_PI * 1.5f;  // 270 deg
+				break;
+			case WEAPON_COMMSRIDER:
+			case WEAPON_TRACERBUG:
+			case WEAPON_TARGETAMPLIFIER:
+				out->x = (f32)M_PI * 1.5f;  // 270 deg
+				out->z = (f32)M_PI * 0.5f;  // 90 deg
+				break;
+			case WEAPON_AUTOSURGEON:
+				out->z = (f32)M_PI * 1.5f;  // 270 deg
+				break;
+			case WEAPON_SUITCASE:
+			case WEAPON_DISGUISE40:
+			case WEAPON_DISGUISE41:
+				out->x = (f32)M_PI;         // 180 deg
+				out->y = (f32)M_PI * 0.75f; // 135 deg
+				out->z = (f32)M_PI * 1.5f;  // 270 deg
+				break;
+			case WEAPON_SKEDARBOMB:
+			default:
+				break;
+			}
+			return;
+		}
+		if (weaponnum == WEAPON_XRAYSCANNER || weaponnum == WEAPON_IRSCANNER || weaponnum == WEAPON_NIGHTVISION || weaponnum == WEAPON_AUTOSURGEON) {
+			out->x = (f32)M_PI * 0.5f; // 90 degrees on X
+			out->z = (f32)M_PI * 0.5f; // 90 degrees on Z
+		} else if (weaponnum == WEAPON_EXPLOSIVES) {
+			out->x = (f32)M_PI * 0.5f; // 90 degrees on X
+			out->z = (f32)M_PI * 1.5f; // 270 degrees on Z
+		} else if (weaponnum == WEAPON_COMBATBOOST) {
+			out->x = 0.0f;
+			out->z = 0.0f;
+		} else {
+			out->x = (f32)M_PI * 0.5f; // 90 degrees on X for other gadgets (R-Tracker, Skedar Bomb, Disguise, etc.)
+			out->z = 0.0f;
+		}
+	} else if (slot == VRH_THROW) {
+		if (weaponnum == WEAPON_COMBATKNIFE) {
+			out->x = (f32)M_PI * 0.5f; // 90 degrees on X
+			out->z = (f32)M_PI * 1.5f; // 270 degrees on Z
+		} else if (weaponnum == WEAPON_TIMEDMINE
+				|| weaponnum == WEAPON_PROXIMITYMINE
+				|| weaponnum == WEAPON_REMOTEMINE
+				|| weaponnum == WEAPON_ECMMINE) {
+			out->x = (f32)M_PI * 0.5f; // 90 degrees rotation on X axis for mines
+			out->z = 0.0f;
+		}
+	}
+}
+
+static void vrHolsterGetDefaultTuneOffset(s32 slot, s32 weaponnum, struct coord *out)
+{
+	s32 zone = vrHolsterSlotZone(slot);
+
+	out->x = 0.0f;
+	out->y = 0.0f;
+	out->z = 0.0f;
+
+	// Gadgets placed in hip holsters (left or right)
+	if (slot == VRH_POUCH && (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP)) {
+		bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+		if (isRightHip) {
+			switch (weaponnum) {
+			case WEAPON_EYESPY:
+				out->x = 50.00f; out->y = 8.00f; out->z = -50.00f;
+				return;
+			case WEAPON_COMMSRIDER:
+			case WEAPON_TRACERBUG:
+			case WEAPON_TARGETAMPLIFIER:
+				out->x = -1.00f; out->y = 0.00f; out->z = 1.00f;
+				return;
+			case WEAPON_EXPLOSIVES:
+				out->x = -2.00f; out->y = -5.00f; out->z = 2.00f;
+				return;
+			case WEAPON_AUTOSURGEON:
+				out->x = -3.00f; out->y = 0.00f; out->z = -2.00f;
+				return;
+			case WEAPON_HORIZONSCANNER:
+				out->x = -2.00f; out->y = 0.00f; out->z = -2.00f;
+				return;
+			case WEAPON_PRESIDENTSCANNER:
+			case WEAPON_RTRACKER:
+				out->x = 1.00f; out->y = -1.00f; out->z = -1.00f;
+				return;
+			case WEAPON_CLOAKINGDEVICE:
+				out->x = -3.00f; out->y = 0.00f; out->z = 1.00f;
+				return;
+			case WEAPON_SKEDARBOMB:
+				out->x = 4.00f; out->y = 0.00f; out->z = 2.00f;
+				return;
+			case WEAPON_XRAYSCANNER:
+			case WEAPON_NIGHTVISION:
+			case WEAPON_IRSCANNER:
+				out->x = -34.00f; out->y = -6.00f; out->z = 49.00f;
+				return;
+			case WEAPON_DATAUPLINK:
+				out->x = -6.00f; out->y = 5.00f; out->z = -9.00f;
+				return;
+			default:
+				break;
+			}
+		}
+		switch (weaponnum) {
+		case WEAPON_COMBATBOOST:
+			out->x = 1.00f; out->y = 0.00f; out->z = -2.00f;
+			return;
+		case WEAPON_XRAYSCANNER:
+		case WEAPON_NIGHTVISION:
+		case WEAPON_IRSCANNER:
+			out->x = 36.00f; out->y = -6.00f; out->z = 49.00f;
+			return;
+		case WEAPON_CLOAKINGDEVICE:
+			out->x = -3.00f; out->y = 0.00f; out->z = 1.00f;
+			return;
+		case WEAPON_RTRACKER:
+		case WEAPON_PRESIDENTSCANNER:
+			out->x = 1.00f; out->y = -1.00f; out->z = -1.00f;
+			return;
+		case WEAPON_COMMSRIDER:
+		case WEAPON_TRACERBUG:
+		case WEAPON_TARGETAMPLIFIER:
+			out->x = -1.00f; out->y = 0.00f; out->z = 1.00f;
+			return;
+		case WEAPON_EXPLOSIVES:
+			out->x = -2.00f; out->y = -5.00f; out->z = 2.00f;
+			return;
+		case WEAPON_DATAUPLINK:
+			out->x = -6.00f; out->y = 5.00f; out->z = -3.00f;
+			return;
+		case WEAPON_EYESPY:
+			out->x = -25.00f; out->y = 1.00f; out->z = -63.00f;
+			return;
+		case WEAPON_ECMMINE:
+			out->x = -3.00f; out->y = 0.00f; out->z = -2.00f;
+			return;
+		case WEAPON_DOORDECODER:
+			out->x = 1.00f; out->y = 0.00f; out->z = 3.00f;
+			return;
+		case WEAPON_AUTOSURGEON:
+			out->x = -3.00f; out->y = 0.00f; out->z = -2.00f;
+			return;
+		case WEAPON_HORIZONSCANNER:
+			out->x = -2.00f; out->y = 0.00f; out->z = -2.00f;
+			return;
+		case WEAPON_DISGUISE40:
+		case WEAPON_DISGUISE41:
+			out->x = -3.00f; out->y = 0.00f; out->z = -2.00f;
+			return;
+		case WEAPON_SUITCASE:
+			out->x = -1.00f; out->y = 4.00f; out->z = 0.00f;
+			return;
+		default:
+			out->x = -3.00f; out->y = 0.00f; out->z = -2.00f;
+			return;
+		}
+	}
+
+	// Throwables placed in hip holsters (left or right)
+	if (slot == VRH_THROW && (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP)) {
+		bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+		if (isRightHip) {
+			switch (weaponnum) {
+			case WEAPON_COMBATKNIFE:
+				out->x = 1.00f; out->y = 10.00f; out->z = -5.00f;
+				return;
+			case WEAPON_TIMEDMINE:
+			case WEAPON_REMOTEMINE:
+			case WEAPON_PROXIMITYMINE:
+				out->x = -1.00f; out->y = 2.00f; out->z = -8.00f;
+				return;
+			default:
+				break;
+			}
+		}
+		switch (weaponnum) {
+		case WEAPON_COMBATKNIFE:
+			out->x = -1.00f; out->y = 10.00f; out->z = -4.00f;
+			return;
+		case WEAPON_GRENADE:
+		case WEAPON_NBOMB:
+			out->x = 3.00f; out->y = -1.00f; out->z = -3.00f;
+			return;
+		case WEAPON_TIMEDMINE:
+		case WEAPON_REMOTEMINE:
+		case WEAPON_PROXIMITYMINE:
+			out->x = -5.00f; out->y = 2.00f; out->z = -2.00f;
+			return;
+		default:
+			break;
+		}
+	}
+
+	// One-handed guns placed in Chest holster
+	if ((slot == VRH_GUN1 || slot == VRH_GUN2) && zone == VRH_ZONE_CHEST) {
+		switch (weaponnum) {
+		case WEAPON_KL01313:
+			out->x = 8.00f; out->y = 11.00f; out->z = 10.00f;
+			return;
+		case WEAPON_KF7SPECIAL:
+			out->x = 12.00f; out->y = 14.00f; out->z = 10.00f;
+			return;
+		case WEAPON_ZZT:
+			out->x = 8.00f; out->y = 13.00f; out->z = 9.00f;
+			return;
+		case WEAPON_DMC:
+			out->x = 15.00f; out->y = 17.00f; out->z = 10.00f;
+			return;
+		case WEAPON_AR53:
+			out->x = 11.00f; out->y = 13.00f; out->z = 10.00f;
+			return;
+		case WEAPON_RCP45:
+			out->x = 31.00f; out->y = 24.00f; out->z = 12.00f;
+			return;
+		case WEAPON_PHOENIX:
+			out->x = -7.00f; out->y = -6.00f; out->z = 10.00f;
+			return;
+		case WEAPON_CYCLONE:
+			out->x = 10.00f; out->y = 6.00f; out->z = 10.00f;
+			return;
+		case WEAPON_PP9I:
+			out->x = 11.00f; out->y = 13.00f; out->z = (VrLeftHandedPref != 0) ? 19.00f : 6.00f;
+			return;
+		default:
+			out->x = 0.00f; out->y = 0.00f; out->z = 10.00f;
+			return;
+		}
+	}
+
+	// Two-handed guns placed in hip holsters (left or right)
+	if (slot == VRH_GUN3 && (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP)) {
+		bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+		if (!isRightHip) {
+			switch (weaponnum) {
+			case WEAPON_SNIPERRIFLE:
+				out->x = 5.00f; out->y = 6.00f; out->z = -4.00f;
+				return;
+			case WEAPON_ROCKETLAUNCHER:
+				out->x = 8.00f; out->y = 19.00f; out->z = -9.00f;
+				return;
+			case WEAPON_CROSSBOW:
+				out->x = -5.00f; out->y = -3.00f; out->z = 0.00f;
+				return;
+			case WEAPON_K7AVENGER:
+				out->x = 19.00f; out->y = 3.00f; out->z = 4.00f;
+				return;
+			case WEAPON_LASER:
+				out->x = 20.00f; out->y = 10.00f; out->z = -13.00f;
+				return;
+			case WEAPON_PSYCHOSISGUN:
+				out->x = 4.00f; out->y = 25.00f; out->z = -8.00f;
+				return;
+			case WEAPON_SHOTGUN:
+				out->x = -3.00f; out->y = 0.00f; out->z = 5.00f;
+				return;
+			default:
+				break;
+			}
+		}
+		switch (weaponnum) {
+		case WEAPON_RCP120:
+			out->x = 0.00f; out->y = 19.00f; out->z = -2.00f;
+			break;
+		case WEAPON_LAPTOPGUN:
+			out->x = 2.00f; out->y = 0.00f; out->z = -4.00f;
+			break;
+		case WEAPON_DRAGON:
+			out->x = 0.00f; out->y = 3.00f; out->z = -3.00f;
+			break;
+		case WEAPON_K7AVENGER:
+			out->x = 21.00f; out->y = 3.00f; out->z = -8.00f;
+			break;
+		case WEAPON_AR34:
+			out->x = -3.00f; out->y = 31.00f; out->z = -7.00f;
+			break;
+		case WEAPON_SUPERDRAGON:
+			out->x = 0.00f; out->y = 8.00f; out->z = -7.00f;
+			break;
+		case WEAPON_SHOTGUN:
+			out->x = 3.00f; out->y = 0.00f; out->z = 5.00f;
+			break;
+		case WEAPON_SNIPERRIFLE:
+			out->x = 7.00f; out->y = 6.00f; out->z = -4.00f;
+			break;
+		case WEAPON_FARSIGHT:
+			out->x = 0.00f; out->y = 27.00f; out->z = 6.00f;
+			break;
+		case WEAPON_DEVASTATOR:
+			out->x = -2.00f; out->y = 9.00f; out->z = -9.00f;
+			break;
+		case WEAPON_ROCKETLAUNCHER:
+			out->x = 8.00f; out->y = 19.00f; out->z = -9.00f;
+			break;
+		case WEAPON_CROSSBOW:
+			out->x = 0.00f; out->y = -3.00f; out->z = 0.00f;
+			break;
+		case WEAPON_TRANQUILIZER:
+			out->x = -3.00f; out->y = 21.00f; out->z = -8.00f;
+			break;
+		case WEAPON_LASER:
+			out->x = 22.00f; out->y = 10.00f; out->z = 7.00f;
+			break;
+		case WEAPON_PSYCHOSISGUN:
+			out->x = -4.00f; out->y = 28.00f; out->z = -11.00f;
+			break;
+		default:
+			break;
+		}
+		if (!isRightHip) {
+			out->x = -out->x;
+		}
+		return;
+	}
+
+	if (slot == VRH_GUN3) { // Two-Handed (Chest)
+		switch (weaponnum) {
+		case WEAPON_CALLISTO:
+			out->x = 3.00f; out->y = -3.00f; out->z = 13.00f;
+			break;
+		case WEAPON_RCP120:
+			out->x = 18.00f; out->y = 7.00f; out->z = 12.00f;
+			break;
+		case WEAPON_LAPTOPGUN:
+			out->x = 7.00f; out->y = 2.00f; out->z = 11.00f;
+			break;
+		case WEAPON_DRAGON:
+			out->x = 3.00f; out->y = -2.00f; out->z = 13.00f;
+			break;
+		case WEAPON_K7AVENGER:
+			out->x = 7.00f; out->y = -6.00f; out->z = (VrLeftHandedPref != 0) ? 37.00f : -9.00f;
+			break;
+		case WEAPON_AR34:
+			out->x = 23.00f; out->y = 22.00f; out->z = 17.00f;
+			break;
+		case WEAPON_SUPERDRAGON:
+			out->x = 2.00f; out->y = -2.00f; out->z = 13.00f;
+			break;
+		case WEAPON_SHOTGUN:
+			out->x = 8.00f; out->y = -12.00f; out->z = 13.00f;
+			break;
+		case WEAPON_REAPER:
+			out->x = 8.00f; out->y = -7.00f; out->z = 25.00f;
+			break;
+		case WEAPON_SNIPERRIFLE:
+			out->x = 5.00f; out->y = -6.00f; out->z = (VrLeftHandedPref != 0) ? 22.00f : 10.00f;
+			break;
+		case WEAPON_FARSIGHT:
+			out->x = 39.00f; out->y = 18.00f; out->z = 20.00f;
+			break;
+		case WEAPON_DEVASTATOR:
+			out->x = 6.00f; out->y = 0.00f; out->z = 13.00f;
+			break;
+		case WEAPON_ROCKETLAUNCHER:
+			out->x = 12.00f; out->y = 3.00f; out->z = (VrLeftHandedPref != 0) ? 30.00f : 8.00f;
+			break;
+		case WEAPON_CROSSBOW:
+			out->x = -5.00f; out->y = -9.00f; out->z = 11.00f;
+			break;
+		case WEAPON_TRANQUILIZER:
+			out->x = 16.00f; out->y = 10.00f; out->z = 11.00f;
+			break;
+		case WEAPON_LASER:
+			out->x = 6.00f; out->y = 0.00f; out->z = (VrLeftHandedPref != 0) ? 36.00f : -13.00f;
+			break;
+		case WEAPON_PSYCHOSISGUN:
+			out->x = 16.00f; out->y = 10.00f; out->z = 11.00f;
+			break;
+		default:
+			break;
+		}
+	} else if (slot == VRH_GUN1 || slot == VRH_GUN2) { // Hip holsters (Right & Left)
+		switch (weaponnum) {
+		case WEAPON_PHOENIX:
+			out->x = 0.00f; out->y = -8.00f; out->z = 0.00f;
+			break;
+		case WEAPON_CYCLONE:
+			out->x = 0.00f; out->y = 20.00f; out->z = 0.00f;
+			break;
+		case WEAPON_PP9I:
+			out->x = 0.00f; out->y = 17.00f; out->z = 0.00f;
+			break;
+		case WEAPON_KL01313:
+			out->x = 0.00f; out->y = 13.00f; out->z = 0.00f;
+			break;
+		case WEAPON_KF7SPECIAL:
+			out->x = 0.00f; out->y = 22.00f; out->z = 0.00f;
+			break;
+		case WEAPON_ZZT:
+			out->x = 0.00f; out->y = 19.00f; out->z = -7.00f;
+			break;
+		case WEAPON_DMC:
+			out->x = 0.00f; out->y = 29.00f; out->z = 0.00f;
+			break;
+		case WEAPON_AR53:
+			out->x = 0.00f; out->y = 20.00f; out->z = 0.00f;
+			break;
+		case WEAPON_RCP45:
+			out->x = 0.00f; out->y = 39.00f; out->z = 0.00f;
+			break;
+		default:
+			break;
+		}
+	} else if (slot == VRH_POUCH) { // Gadgets (Right Shoulder)
+		if (zone == VRH_ZONE_CHEST) {
+			switch (weaponnum) {
+			case WEAPON_COMBATBOOST:
+				out->x = 0.00f; out->y = -14.00f; out->z = 8.00f;
+				break;
+			case WEAPON_XRAYSCANNER:
+			case WEAPON_NIGHTVISION:
+			case WEAPON_IRSCANNER:
+				out->x = -2.00f; out->y = -51.00f; out->z = 50.00f;
+				break;
+			case WEAPON_CLOAKINGDEVICE:
+				out->x = 1.00f; out->y = -5.00f; out->z = 13.00f;
+				break;
+			case WEAPON_RTRACKER:
+			case WEAPON_PRESIDENTSCANNER:
+				out->x = 2.00f; out->y = -4.00f; out->z = 10.00f;
+				break;
+			case WEAPON_ECMMINE:
+				out->x = 0.00f; out->y = -4.00f; out->z = 4.00f;
+				break;
+			case WEAPON_DATAUPLINK:
+				out->x = -4.00f; out->y = -5.00f; out->z = 2.00f;
+				break;
+			case WEAPON_EYESPY:
+				out->x = 43.00f; out->y = 54.00f; out->z = 15.00f;
+				break;
+			case WEAPON_DOORDECODER:
+				out->x = 1.00f; out->y = 0.00f; out->z = 13.00f;
+				break;
+			case WEAPON_COMMSRIDER:
+			case WEAPON_TRACERBUG:
+			case WEAPON_TARGETAMPLIFIER:
+				out->x = 2.00f; out->y = 0.00f; out->z = 8.00f;
+				break;
+			case WEAPON_EXPLOSIVES:
+				out->x = 0.00f; out->y = 0.00f; out->z = 16.00f;
+				break;
+			case WEAPON_AUTOSURGEON:
+				out->x = 0.00f; out->y = 0.00f; out->z = 5.00f;
+				break;
+			case WEAPON_HORIZONSCANNER:
+				out->x = 2.00f; out->y = 0.00f; out->z = 7.00f;
+				break;
+			case WEAPON_SUITCASE:
+			case WEAPON_DISGUISE40:
+			case WEAPON_DISGUISE41:
+				out->x = 3.00f; out->y = 7.00f; out->z = 10.00f;
+				break;
+			case WEAPON_SKEDARBOMB:
+				out->x = 5.00f; out->y = 6.00f; out->z = 13.00f;
+				break;
+			default:
+				break;
+			}
+			return;
+		}
+		switch (weaponnum) {
+		case WEAPON_XRAYSCANNER:
+		case WEAPON_IRSCANNER:
+		case WEAPON_NIGHTVISION:
+			out->x = -2.00f; out->y = -3.00f; out->z = 58.00f;
+			break;
+		case WEAPON_RTRACKER:
+		case WEAPON_PRESIDENTSCANNER:
+			out->x = -1.00f; out->y = -1.00f; out->z = -2.00f;
+			break;
+		case WEAPON_COMBATBOOST:
+			out->x = -3.00f; out->y = 0.00f; out->z = -2.00f;
+			break;
+		case WEAPON_ECMMINE:
+			out->x = 7.00f; out->y = 0.00f; out->z = -8.00f;
+			break;
+		case WEAPON_EYESPY:
+			out->x = 14.00f; out->y = 1.00f; out->z = -72.00f;
+			break;
+		case WEAPON_DATAUPLINK:
+			out->x = -5.00f; out->y = 5.00f; out->z = -7.00f;
+			break;
+		case WEAPON_DOORDECODER:
+			out->x = 0.00f; out->y = 0.00f; out->z = -8.00f;
+			break;
+		case WEAPON_HORIZONSCANNER:
+			out->x = 8.00f; out->y = 5.00f; out->z = 0.00f;
+			break;
+		case WEAPON_AUTOSURGEON:
+			out->x = 0.00f; out->y = 0.00f; out->z = 2.00f;
+			break;
+		case WEAPON_SKEDARBOMB:
+			out->x = 8.00f; out->y = 9.00f; out->z = 7.00f;
+			break;
+		case WEAPON_EXPLOSIVES:
+			out->x = 7.00f; out->y = 0.00f; out->z = 1.00f;
+			break;
+		case WEAPON_DISGUISE40:
+		case WEAPON_DISGUISE41:
+			out->x = 1.00f; out->y = -15.00f; out->z = 1.00f;
+			break;
+		default:
+			break;
+		}
+	} else if (slot == VRH_THROW) { // Throwables (Left Shoulder)
+		switch (weaponnum) {
+		case WEAPON_GRENADE:
+			out->x = 3.00f; out->y = -1.00f; out->z = -3.00f;
+			break;
+		case WEAPON_NBOMB:
+			out->x = 3.00f; out->y = -1.00f; out->z = -3.00f;
+			break;
+		case WEAPON_TIMEDMINE:
+		case WEAPON_PROXIMITYMINE:
+		case WEAPON_REMOTEMINE:
+		case WEAPON_ECMMINE:
+			out->x = -5.00f; out->y = 2.00f; out->z = -8.00f;
+			break;
+		case WEAPON_COMBATKNIFE:
+			out->x = -2.00f; out->y = 10.00f; out->z = -4.00f;
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+static void vrHolsterInitTuneOffsets(void)
+{
+	s32 s, w;
+	for (s = 0; s < VRH_NUM_SLOTS; s++) {
+		for (w = 0; w < 128; w++) {
+			vrHolsterGetDefaultTuneOffset(s, w, &s_HolsterTuneOffsets[s][w]);
+			vrHolsterGetDefaultTuneRot(s, w, &s_HolsterTuneRot[s][w]);
+		}
+	}
+	s_TuneOffsetsInit = true;
+}
+
+#if 0 // Disabled: holster keyboard tuning (F1-F5) & vr-debug.txt logging
+static void vrHolsterAppendLog(const char *filename, const char *line)
+{
+	FILE *f = fopen(filename, "a");
+	if (f) {
+		fprintf(f, "%s\n", line);
+		fclose(f);
+	}
+}
+
+static void vrHolsterLogOffset(s32 slot, s32 weaponnum, struct coord off, struct coord rot)
+{
+	const char *slotNames[VRH_NUM_SLOTS] = {
+		"One-Handed 1 (Right Hip)",
+		"One-Handed 2 (Left Hip)",
+		"Two-Handed (Chest)",
+		"Gadgets (Right Shoulder)",
+		"Throwables (Left Shoulder)"
+	};
+	const char *sname = (slot >= 0 && slot < VRH_NUM_SLOTS) ? slotNames[slot] : "Unknown";
+	const char *wname = (weaponnum > WEAPON_NONE) ? bgunGetName(weaponnum) : "None";
+	char cleanWname[64];
+	char logLine[256];
+	char hudMsg[128];
+	f32 rotXDeg = rot.x * (180.0f / (f32)M_PI);
+	f32 rotYDeg = rot.y * (180.0f / (f32)M_PI);
+	f32 rotZDeg = rot.z * (180.0f / (f32)M_PI);
+	size_t len;
+
+	snprintf(cleanWname, sizeof(cleanWname), "%s", wname);
+	len = strlen(cleanWname);
+	while (len > 0 && (cleanWname[len - 1] == '\n' || cleanWname[len - 1] == '\r')) {
+		cleanWname[--len] = '\0';
+	}
+
+	snprintf(logLine, sizeof(logLine), "[HOLSTER_TUNE] Holster: %s (slot %d) | Weapon: %s (id %d) | Offset: X=%.2ff, Y=%.2ff, Z=%.2ff | RotX=%.1f deg | RotY=%.1f deg | RotZ=%.1f deg",
+			sname, slot, cleanWname, weaponnum, off.x, off.y, off.z, rotXDeg, rotYDeg, rotZDeg);
+
+	vrHolsterAppendLog("vr-debug.txt", logLine);
+	vrHolsterAppendLog("vr_debug.txt", logLine);
+	vrHolsterAppendLog("build/vr-debug.txt", logLine);
+
+	if (fabsf(rotXDeg) > 0.01f || fabsf(rotYDeg) > 0.01f || fabsf(rotZDeg) > 0.01f) {
+		snprintf(hudMsg, sizeof(hudMsg), "[%s] %s: X=%.1f Y=%.1f Z=%.1f Rx=%.0f Ry=%.0f Rz=%.0f",
+				sname, cleanWname, off.x, off.y, off.z, rotXDeg, rotYDeg, rotZDeg);
+	} else {
+		snprintf(hudMsg, sizeof(hudMsg), "[%s] %s: X=%.1f Y=%.1f Z=%.1f", sname, cleanWname, off.x, off.y, off.z);
+	}
+	vrHolsterHud(hudMsg);
+}
+
+static void vrHolsterKeyboardTune(void)
+{
+	static u32 s_lastTuneTick = 0;
+	static bool s_wasAnyPressed = false;
+	static bool s_f1WasPressed = false;
+	static bool s_resetWasPressed = false;
+	static bool s_f3WasPressed = false;
+	static bool s_f4WasPressed = false;
+	static bool s_f5WasPressed = false;
+	static s32 s_lastLeftHandedPref = -1;
+	const Uint8 *keys;
+	u32 now;
+	bool f1Pressed, resetPressed, f3Pressed, f4Pressed, f5Pressed;
+	bool left, right, up, down, zFwd, zBack, rotPlus, rotMinus, any;
+	f32 step;
+	s32 slot;
+	s32 weaponnum;
+
+	if (s_lastLeftHandedPref != (VrLeftHandedPref != 0)) {
+		s_lastLeftHandedPref = (VrLeftHandedPref != 0);
+		s_TuneOffsetsInit = false;
+	}
+
+	if (!s_TuneOffsetsInit) {
+		vrHolsterInitTuneOffsets();
+	}
+
+	keys = SDL_GetKeyboardState(NULL);
+	if (!keys) {
+		return;
+	}
+
+	// F1: cycle selected holster slot
+	f1Pressed = (keys[SDL_SCANCODE_F1] != 0);
+	if (f1Pressed && !s_f1WasPressed) {
+		s_TuneSelectedSlot = (s_TuneSelectedSlot + 1) % VRH_NUM_SLOTS;
+		slot = s_TuneSelectedSlot;
+		weaponnum = sState.holster[slot];
+		struct coord off = { 0.0f, 0.0f, 0.0f };
+		struct coord r = { 0.0f, 0.0f, 0.0f };
+		if (weaponnum >= 0 && weaponnum < 128) {
+			off = s_HolsterTuneOffsets[slot][weaponnum];
+			r = s_HolsterTuneRot[slot][weaponnum];
+		}
+		vrHolsterLogOffset(slot, weaponnum, off, r);
+	}
+	s_f1WasPressed = f1Pressed;
+
+	// Reset key: F2 or Backspace (restores permanent default offset and rotation)
+	resetPressed = (keys[SDL_SCANCODE_F2] != 0) || (keys[SDL_SCANCODE_BACKSPACE] != 0);
+	if (resetPressed && !s_resetWasPressed) {
+		slot = s_TuneSelectedSlot;
+		weaponnum = sState.holster[slot];
+		if (weaponnum >= 0 && weaponnum < 128) {
+			vrHolsterGetDefaultTuneOffset(slot, weaponnum, &s_HolsterTuneOffsets[slot][weaponnum]);
+			vrHolsterGetDefaultTuneRot(slot, weaponnum, &s_HolsterTuneRot[slot][weaponnum]);
+			vrHolsterLogOffset(slot, weaponnum, s_HolsterTuneOffsets[slot][weaponnum], s_HolsterTuneRot[slot][weaponnum]);
+		}
+	}
+	s_resetWasPressed = resetPressed;
+
+	// F3: cycle rotation by +45 deg on local Z
+	f3Pressed = (keys[SDL_SCANCODE_F3] != 0);
+	if (f3Pressed && !s_f3WasPressed) {
+		slot = s_TuneSelectedSlot;
+		weaponnum = sState.holster[slot];
+		if (weaponnum >= 0 && weaponnum < 128) {
+			s_HolsterTuneRot[slot][weaponnum].z += (f32)M_PI * 0.25f;
+			if (s_HolsterTuneRot[slot][weaponnum].z >= (f32)M_PI * 1.99f) {
+				s_HolsterTuneRot[slot][weaponnum].z -= (f32)M_PI * 2.0f;
+			}
+			vrHolsterLogOffset(slot, weaponnum, s_HolsterTuneOffsets[slot][weaponnum], s_HolsterTuneRot[slot][weaponnum]);
+		}
+	}
+	s_f3WasPressed = f3Pressed;
+
+	// F4: cycle rotation by +45 deg on local X
+	f4Pressed = (keys[SDL_SCANCODE_F4] != 0);
+	if (f4Pressed && !s_f4WasPressed) {
+		slot = s_TuneSelectedSlot;
+		weaponnum = sState.holster[slot];
+		if (weaponnum >= 0 && weaponnum < 128) {
+			s_HolsterTuneRot[slot][weaponnum].x += (f32)M_PI * 0.25f;
+			if (s_HolsterTuneRot[slot][weaponnum].x >= (f32)M_PI * 1.99f) {
+				s_HolsterTuneRot[slot][weaponnum].x -= (f32)M_PI * 2.0f;
+			}
+			vrHolsterLogOffset(slot, weaponnum, s_HolsterTuneOffsets[slot][weaponnum], s_HolsterTuneRot[slot][weaponnum]);
+		}
+	}
+	s_f4WasPressed = f4Pressed;
+
+	// F5: cycle rotation by +45 deg on local Y
+	f5Pressed = (keys[SDL_SCANCODE_F5] != 0);
+	if (f5Pressed && !s_f5WasPressed) {
+		slot = s_TuneSelectedSlot;
+		weaponnum = sState.holster[slot];
+		if (weaponnum >= 0 && weaponnum < 128) {
+			s_HolsterTuneRot[slot][weaponnum].y += (f32)M_PI * 0.25f;
+			if (s_HolsterTuneRot[slot][weaponnum].y >= (f32)M_PI * 1.99f) {
+				s_HolsterTuneRot[slot][weaponnum].y -= (f32)M_PI * 2.0f;
+			}
+			vrHolsterLogOffset(slot, weaponnum, s_HolsterTuneOffsets[slot][weaponnum], s_HolsterTuneRot[slot][weaponnum]);
+		}
+	}
+	s_f5WasPressed = f5Pressed;
+
+	// Movement and rotation keys:
+	left  = (keys[SDL_SCANCODE_LEFT] != 0);
+	right = (keys[SDL_SCANCODE_RIGHT] != 0);
+	up    = (keys[SDL_SCANCODE_UP] != 0 && !keys[SDL_SCANCODE_LSHIFT] && !keys[SDL_SCANCODE_RSHIFT]);
+	down  = (keys[SDL_SCANCODE_DOWN] != 0 && !keys[SDL_SCANCODE_LSHIFT] && !keys[SDL_SCANCODE_RSHIFT]);
+	zFwd  = (keys[SDL_SCANCODE_PAGEUP] != 0) || ((keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) && keys[SDL_SCANCODE_UP]);
+	zBack = (keys[SDL_SCANCODE_PAGEDOWN] != 0) || ((keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) && keys[SDL_SCANCODE_DOWN]);
+	rotPlus  = (keys[SDL_SCANCODE_INSERT] != 0);
+	rotMinus = (keys[SDL_SCANCODE_DELETE] != 0);
+
+	any = left || right || up || down || zFwd || zBack || rotPlus || rotMinus;
+	if (!any) {
+		s_wasAnyPressed = false;
+		return;
+	}
+
+	now = SDL_GetTicks();
+	if (s_wasAnyPressed && (now - s_lastTuneTick) < 70) {
+		return;
+	}
+	s_wasAnyPressed = true;
+	s_lastTuneTick = now;
+
+	if (keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]) {
+		step = 0.2f;
+	} else if (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL]) {
+		step = 5.0f;
+	} else {
+		step = 1.0f;
+	}
+
+	slot = s_TuneSelectedSlot;
+	weaponnum = sState.holster[slot];
+	if (weaponnum < 0 || weaponnum >= 128) {
+		return;
+	}
+
+	if (left)  s_HolsterTuneOffsets[slot][weaponnum].x -= step;
+	if (right) s_HolsterTuneOffsets[slot][weaponnum].x += step;
+	if (up)    s_HolsterTuneOffsets[slot][weaponnum].y += step;
+	if (down)  s_HolsterTuneOffsets[slot][weaponnum].y -= step;
+	if (zFwd)  s_HolsterTuneOffsets[slot][weaponnum].z -= step; // -Z = forward
+	if (zBack) s_HolsterTuneOffsets[slot][weaponnum].z += step; // +Z = backward
+
+	if (rotPlus || rotMinus) {
+		f32 rstep = (keys[SDL_SCANCODE_LALT] || keys[SDL_SCANCODE_RALT]) ? (5.0f * (f32)M_PI / 180.0f) :
+		            (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL]) ? (90.0f * (f32)M_PI / 180.0f) :
+		            (15.0f * (f32)M_PI / 180.0f);
+		if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) {
+			if (rotPlus)  s_HolsterTuneRot[slot][weaponnum].x += rstep;
+			if (rotMinus) s_HolsterTuneRot[slot][weaponnum].x -= rstep;
+		} else {
+			if (rotPlus)  s_HolsterTuneRot[slot][weaponnum].z += rstep;
+			if (rotMinus) s_HolsterTuneRot[slot][weaponnum].z -= rstep;
+		}
+	}
+
+	vrHolsterLogOffset(slot, weaponnum, s_HolsterTuneOffsets[slot][weaponnum], s_HolsterTuneRot[slot][weaponnum]);
+}
+#endif // 0
+
+void vrHolsterRender(Gfx **gdlptr)
+{
+	struct player *player;
+	f32 bg_scale;
+	f32 yaw;
+	f32 qbody_w, qbody_y;
+	f32 qh_w, qh_x, qh_y, qh_z;
+	f32 q_torso[4];
+	Mtxf mtxTorso;
+	u32 colour;
+	s32 slot;
+
+	if (!vrHolsterActive()) {
+		return;
+	}
+
+	{
+		static s32 s_lastLeftHandedPref = -1;
+		if (s_lastLeftHandedPref != (VrLeftHandedPref != 0)) {
+			s_lastLeftHandedPref = (VrLeftHandedPref != 0);
+			s_TuneOffsetsInit = false;
+		}
+		if (!s_TuneOffsetsInit) {
+			vrHolsterInitTuneOffsets();
+		}
+	}
+	// vrHolsterKeyboardTune(); // Disabled: holster keyboard tuning (F1-F5) & vr-debug.txt logging
+
+	player = g_Vars.currentplayer;
+	if (player == NULL || player->visionmode == VISIONMODE_XRAY || player->cameramode != CAMERAMODE_DEFAULT) {
+		return;
+	}
+
+	bg_scale = bgGetScaleBg2Gfx();
+	if (bg_scale <= 0.0001f) {
+		bg_scale = 1.0f;
+	}
+
+	// Compute torso orientation in OpenXR view space:
+	// q_torso = qheadinv * qbody
+	yaw = vrGetBodyYaw();
+	qbody_w = cosf(yaw * 0.5f);
+	qbody_y = sinf(yaw * 0.5f);
+
+	qh_w =  gRawHeadQ.w;
+	qh_x = -gRawHeadQ.x;
+	qh_y = -gRawHeadQ.y;
+	qh_z = -gRawHeadQ.z;
+
+	q_torso[0] = qh_w * qbody_w - qh_y * qbody_y; // w
+	q_torso[1] = qh_x * qbody_w - qh_z * qbody_y; // x
+	q_torso[2] = qh_y * qbody_w + qh_w * qbody_y; // y
+	q_torso[3] = qh_z * qbody_w + qh_x * qbody_y; // z
+
+	quaternionToMtx(q_torso, &mtxTorso);
+
+	colour = (player->gunshadecol[0] << 24) |
+	         (player->gunshadecol[1] << 16) |
+	         (player->gunshadecol[2] << 8)  |
+	         (player->gunshadecol[3]);
+
+	for (slot = 0; slot < VRH_NUM_SLOTS; slot++) {
+		s32 weaponnum = sState.holster[slot];
+		s32 zone;
+		u16 fileid;
+		struct modeldef *def;
+		f32 bodyPos[3];
+		struct coord rot;
+		Mtxf mtxLocal, rootMtx;
+		f32 totalScale;
+		s32 nummatrices;
+		Mtxf *matrices;
+		struct modelrenderdata renderdata = { NULL, true, MODELRENDERFLAG_OPA };
+
+		if (weaponnum <= WEAPON_NONE) {
+			continue;
+		}
+
+		// Don't render if either hand is holding the item from this slot
+		if (sState.held[VRH_L] == slot || sState.held[VRH_R] == slot) {
+			continue;
+		}
+
+		zone = vrHolsterSlotZone(slot);
+		if (zone <= VRH_ZONE_NONE || zone >= VRH_NUM_ZONES) {
+			continue;
+		}
+
+		// Shoulder holsters (left and right) only display gadgets or throwables; never one-handed or two-handed guns
+		if (zone == VRH_ZONE_SHOULDER || zone == VRH_ZONE_LSHOULDER) {
+			if (slot != VRH_POUCH && slot != VRH_THROW) {
+				continue;
+			}
+		}
+
+		{
+			s32 spot = vrHolsterZoneSpot(zone);
+			if (spot >= 0 && !vrHolsterSpotShowModelGet(spot)) {
+				continue;
+			}
+		}
+
+		fileid = vrHolsterGetFileIdOfWeapon(weaponnum);
+		if (fileid == 0) {
+			continue;
+		}
+
+		def = NULL;
+		if (weaponnum >= 0 && weaponnum < (s32)ARRAYCOUNT(sCachedModeldefs)) {
+			def = sCachedModeldefs[weaponnum];
+		}
+		if (def == NULL) {
+			extern s32 g_VrGunLoadWeaponnum;
+			g_VrGunLoadWeaponnum = weaponnum;
+			g_LoadType = LOADTYPE_GUN;
+			def = modeldefLoadToNew(fileid);
+			g_VrGunLoadWeaponnum = -1;
+			g_LoadType = LOADTYPE_NONE;
+			if (def != NULL) {
+				if (def->rwdatalen <= 0) {
+					modelAllocateRwData(def);
+				}
+				if (weaponnum >= 0 && weaponnum < (s32)ARRAYCOUNT(sCachedModeldefs)) {
+					sCachedModeldefs[weaponnum] = def;
+				}
+			}
+		}
+		if (def == NULL) {
+			continue;
+		}
+
+		if (def->rwdatalen <= 0) {
+			modelAllocateRwData(def);
+		}
+
+		bool isChr = (def->rootnode != NULL && (def->rootnode->type & 0xff) == MODELNODETYPE_CHRINFO);
+
+		// Update or initialize cached model if weapon or file changed
+		if (sHolsterModels[slot].weaponnum != weaponnum || sHolsterModels[slot].fileid != fileid
+				|| sHolsterModels[slot].model.definition != def) {
+			s32 rwdatalen = def->rwdatalen > 256 ? def->rwdatalen : 256;
+			if (sHolsterModels[slot].rwdatas != NULL && sHolsterModels[slot].rwdatalen < rwdatalen) {
+				free(sHolsterModels[slot].rwdatas);
+				sHolsterModels[slot].rwdatas = NULL;
+			}
+			if (sHolsterModels[slot].rwdatas == NULL) {
+				sHolsterModels[slot].rwdatas = (u32 *) malloc(rwdatalen * sizeof(u32));
+				sHolsterModels[slot].rwdatalen = rwdatalen;
+			}
+			modelInit(&sHolsterModels[slot].model, def, sHolsterModels[slot].rwdatas, true);
+			sHolsterModels[slot].weaponnum = weaponnum;
+			sHolsterModels[slot].fileid = fileid;
+
+			if (!isChr && def->numparts > 0) {
+				struct weapon *wep = weaponFindById(weaponnum);
+				if (wep != NULL && wep->partvisibility != NULL) {
+					struct modelpartvisibility *ptr = wep->partvisibility;
+					while (ptr->part != 255) {
+						struct modelnode *node = modelGetPart(def, ptr->part);
+						if (node != NULL) {
+							union modelrwdata *rwdata = modelGetNodeRwData(&sHolsterModels[slot].model, node);
+							if (rwdata != NULL) {
+								rwdata->toggle.visible = ptr->visible;
+							}
+						}
+						ptr++;
+					}
+				}
+
+				// Explicitly ensure muzzle flashes are suppressed
+				s32 p;
+				for (p = MODELPART_GUN_MUZZLEFLASH1; p <= MODELPART_GUN_MUZZLEFLASH3; p++) {
+					struct modelnode *flash = modelGetPart(def, p);
+					if (flash != NULL) {
+						union modelrwdata *rw = modelGetNodeRwData(&sHolsterModels[slot].model, flash);
+						if (rw != NULL) {
+							rw->toggle.visible = false;
+						}
+					}
+				}
+				struct modelnode *flash2 = modelGetPart(def, MODELPART_CHRGUN_GUNFIRE);
+				if (flash2 != NULL) {
+					union modelrwdata *rw = modelGetNodeRwData(&sHolsterModels[slot].model, flash2);
+					if (rw != NULL) {
+						rw->chrgunfire.visible = false;
+					}
+				}
+
+				// Suppress Mauler second magazine and Rocket Launcher rocket
+				if (weaponnum == WEAPON_MAULER) {
+					struct modelnode *mag2 = modelGetPart(def, MODELPART_MAULER_MAGAZINE2);
+					if (mag2 != NULL) {
+						union modelrwdata *rw = modelGetNodeRwData(&sHolsterModels[slot].model, mag2);
+						if (rw != NULL) {
+							rw->toggle.visible = false;
+						}
+					}
+				} else if (weaponnum == WEAPON_ROCKETLAUNCHER) {
+					struct modelnode *rocket = modelGetPart(def, MODELPART_ROCKETLAUNCHER_ROCKET);
+					if (rocket != NULL) {
+						union modelrwdata *rw = modelGetNodeRwData(&sHolsterModels[slot].model, rocket);
+						if (rw != NULL) {
+							rw->toggle.visible = false;
+						}
+					}
+				} else if (slot == VRH_POUCH && weaponnum == WEAPON_REMOTEMINE) {
+					// In the gadgets holster (G5 Building Detonator), show only the detonator, not the mine
+					struct modelnode *mine = modelGetPart(def, MODELPART_REMOTEMINE_MINE);
+					if (mine != NULL) {
+						union modelrwdata *rw = modelGetNodeRwData(&sHolsterModels[slot].model, mine);
+						if (rw != NULL) {
+							rw->toggle.visible = false;
+						}
+					}
+					struct modelnode *det = modelGetPart(def, MODELPART_REMOTEMINE_DETONATOR);
+					if (det != NULL) {
+						union modelrwdata *rw = modelGetNodeRwData(&sHolsterModels[slot].model, det);
+						if (rw != NULL) {
+							rw->toggle.visible = true;
+						}
+					}
+				}
+			}
+		}
+
+		// Position: get holster zone location in view space
+		{
+			f32 visStart[3] = {
+				sHolsterVisualStarts[zone - 1][0],
+				sHolsterVisualStarts[zone - 1][1],
+				sHolsterVisualStarts[zone - 1][2],
+			};
+
+			if (zone == VRH_ZONE_CHEST) {
+				visStart[2] -= VrHolsterChestZ;
+			} else if (zone == VRH_ZONE_SHOULDER || zone == VRH_ZONE_LSHOULDER) {
+				visStart[2] -= VrHolsterShouldersZ;
+			} else if (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP) {
+				visStart[1] += VrHolsterHipsY;
+			}
+
+			vrBodyPoint(visStart, bodyPos);
+		}
+		bodyPos[0] *= bg_scale;
+		bodyPos[1] *= bg_scale;
+		bodyPos[2] *= bg_scale;
+
+		// Orientation: zone-specific rotation in torso frame
+		rot.x = 0.0f;
+		rot.y = 0.0f;
+		rot.z = 0.0f;
+
+		if (zone == VRH_ZONE_HIP || zone == VRH_ZONE_RHIP) {
+			// Hip holster: barrel points down (-Y), grip points back (+Z) and slightly outward
+			bool isRightHip = (VrLeftHandedPref == 0) ? (zone == VRH_ZONE_RHIP) : (zone == VRH_ZONE_HIP);
+			rot.x = (f32)M_PI * 0.5f;
+			if (!isRightHip) {
+				rot.y = (f32)M_PI - 0.20f;
+				rot.z = -0.15f;
+			} else {
+				rot.y = (f32)M_PI + 0.20f;
+				rot.z = 0.15f;
+			}
+		} else if (zone == VRH_ZONE_SHOULDER || zone == VRH_ZONE_LSHOULDER) {
+			// Shoulder holster: takes previous chest holster orientation (flat against body, facing forward)
+			rot.x = 0.0f;
+			rot.y = (f32)M_PI;
+			rot.z = 0.0f;
+		} else if (zone == VRH_ZONE_CHEST) {
+			// Chest holster: diagonal across the torso (slung like a rifle in bandolier)
+			// Gadgets (VRH_POUCH) keep the exact same orientation in both right- and left-handed modes.
+			rot.x = 0.0f;
+			if (VrLeftHandedPref != 0 && slot != VRH_POUCH) {
+				rot.y = (f32)M_PI * 0.5f + 0.10f;
+				rot.z = -(f32)M_PI * 0.25f;
+			} else {
+				rot.y = (f32)M_PI * 1.5f - 0.10f;
+				rot.z = (f32)M_PI * 0.25f;
+			}
+		}
+
+		mtx4LoadRotation(&rot, &mtxLocal);
+
+		// If weapon has a local rotation (e.g. roll around local Z or pitch around local X):
+		if (weaponnum >= 0 && weaponnum < 128) {
+			struct coord tuneRot = s_HolsterTuneRot[slot][weaponnum];
+			if (zone == VRH_ZONE_CHEST && VrLeftHandedPref != 0 && slot == VRH_GUN3) {
+				tuneRot.z = -tuneRot.z;
+			}
+			if (tuneRot.x != 0.0f || tuneRot.y != 0.0f || tuneRot.z != 0.0f) {
+				Mtxf mtxRot, mtxRotLocal;
+				mtx4LoadRotation(&tuneRot, &mtxRot);
+				mtx00015be4(&mtxLocal, &mtxRot, &mtxRotLocal);
+				mtxLocal = mtxRotLocal;
+			}
+		}
+
+		// Combine torso orientation with local holster orientation:
+		// rootMtx = mtxTorso * mtxLocal
+		mtx00015be4(&mtxTorso, &mtxLocal, &rootMtx);
+
+		// Apply grip offset BEFORE scaling rootMtx so the displacement is physically in cm
+		struct coord gripOff;
+		vrHolsterGetWeaponGripOffset(weaponnum, &gripOff);
+
+		bodyPos[0] -= (gripOff.x * rootMtx.m[0][0] + gripOff.y * rootMtx.m[1][0] + gripOff.z * rootMtx.m[2][0]) * bg_scale;
+		bodyPos[1] -= (gripOff.x * rootMtx.m[0][1] + gripOff.y * rootMtx.m[1][1] + gripOff.z * rootMtx.m[2][1]) * bg_scale;
+		bodyPos[2] -= (gripOff.x * rootMtx.m[0][2] + gripOff.y * rootMtx.m[1][2] + gripOff.z * rootMtx.m[2][2]) * bg_scale;
+
+		// Apply manual tuning offset (in torso coordinates: X=left/right, Y=up/down, Z=fwd/back)
+		if (weaponnum >= 0 && weaponnum < 128) {
+			struct coord tune = s_HolsterTuneOffsets[slot][weaponnum];
+			if (zone == VRH_ZONE_CHEST && slot != VRH_POUCH && VrLeftHandedPref != 0) {
+				tune.x = -tune.x;
+			}
+			if (tune.x != 0.0f || tune.y != 0.0f || tune.z != 0.0f) {
+				bodyPos[0] += (tune.x * mtxTorso.m[0][0] + tune.y * mtxTorso.m[1][0] + tune.z * mtxTorso.m[2][0]) * bg_scale;
+				bodyPos[1] += (tune.x * mtxTorso.m[0][1] + tune.y * mtxTorso.m[1][1] + tune.z * mtxTorso.m[2][1]) * bg_scale;
+				bodyPos[2] += (tune.x * mtxTorso.m[0][2] + tune.y * mtxTorso.m[1][2] + tune.z * mtxTorso.m[2][2]) * bg_scale;
+			}
+		}
+
+		// Scale the model: high-poly viewmodel standard 1:1 scale is 0.10f * bg_scale
+		totalScale = 0.10000001f * bg_scale;
+
+		// Gadgets scale adjustments
+		if (weaponnum == WEAPON_NIGHTVISION || weaponnum == WEAPON_XRAYSCANNER) {
+			totalScale *= 4.5f; // 10x bigger
+		} else if (weaponnum == WEAPON_IRSCANNER || weaponnum == WEAPON_EXPLOSIVES || weaponnum == WEAPON_SKEDARBOMB || weaponnum == WEAPON_AUTOSURGEON ) {
+			totalScale *= 0.5f; // 50% smaller
+		} else if (weaponnum == WEAPON_SUITCASE || weaponnum == WEAPON_DISGUISE40 || weaponnum == WEAPON_DISGUISE41 ) {
+			totalScale *= 0.7f; // 30% smaller
+		} else if (weaponnum == WEAPON_RTRACKER || weaponnum == WEAPON_PRESIDENTSCANNER) {
+			totalScale *= 1.5f; // 50% bigger
+		} else if (weaponnum == WEAPON_COMBATBOOST) {
+			totalScale *= 10.0f; // 10x bigger
+		}
+
+		mtx00015f04(totalScale, &rootMtx);
+
+		// Set translation in view space
+		rootMtx.m[3][0] = bodyPos[0];
+		rootMtx.m[3][1] = bodyPos[1];
+		rootMtx.m[3][2] = bodyPos[2];
+
+		if (slot == VRH_POUCH && weaponnum == WEAPON_REMOTEMINE) {
+			// Center the detonator box (2.0, 28.4, 15.5) on the holster anchor
+			for (s32 j = 0; j < 3; j++) {
+				rootMtx.m[3][j] -= (2.0f * rootMtx.m[0][j] + 28.4f * rootMtx.m[1][j] + 15.5f * rootMtx.m[2][j]);
+			}
+		}
+
+		nummatrices = def->nummatrices > 0 ? def->nummatrices : 1;
+		matrices = (Mtxf *) gfxAllocate(nummatrices * sizeof(Mtxf));
+		if (matrices == NULL) {
+			continue;
+		}
+
+		sHolsterModels[slot].model.matrices = matrices;
+		for (s32 m = 0; m < nummatrices; m++) {
+			mtx4Copy(&rootMtx, &matrices[m]);
+		}
+
+		renderdata.flags = MODELRENDERFLAG_OPA | MODELRENDERFLAG_XLU;
+		renderdata.gdl = *gdlptr;
+		renderdata.unk00 = &rootMtx;
+		renderdata.unk10 = matrices;
+		renderdata.zbufferenabled = 1;
+		renderdata.unk30 = 4;
+		renderdata.cullmode = CULLMODE_NONE;
+		renderdata.envcolour = colour;
+
+		gSPClearGeometryMode(renderdata.gdl++, G_CULL_BOTH);
+
+		if (!isChr) {
+			modelUpdateRelations(&sHolsterModels[slot].model);
+			var8005efd8_2 = true;
+			var8005efb0_2 = true;
+			modelSetMatrices(&renderdata, &sHolsterModels[slot].model);
+			var8005efd8_2 = false;
+			var8005efb0_2 = false;
+			renderdata.unk10 = matrices;
+
+			if (slot == VRH_POUCH && weaponnum == WEAPON_REMOTEMINE && nummatrices >= 37) {
+				// Place the detonator matrices (34..36) at rootMtx with their rest offsets
+				static const f32 detOffsets[3][3] = {
+					{ 0.0f, 0.0f, 0.0f },
+					{ 0.0f, 67.78f, -2.64f },
+					{ -228.25f, 56.85f, -12.94f },
+				};
+				for (s32 d = 0; d < 3; d++) {
+					Mtxf *dm = &matrices[34 + d];
+					mtx4Copy(&rootMtx, dm);
+					for (s32 j = 0; j < 3; j++) {
+						dm->m[3][j] += detOffsets[d][0] * rootMtx.m[0][j]
+						             + detOffsets[d][1] * rootMtx.m[1][j]
+						             + detOffsets[d][2] * rootMtx.m[2][j];
+					}
+				}
+			}
+
+			// Ensure matrices are valid and do not trigger VR hide (m[0][3] > 1.5f)
+			for (s32 m = 0; m < nummatrices; m++) {
+				matrices[m].m[0][3] = 0.0f;
+				if (isnan(matrices[m].m[3][0]) || isnan(matrices[m].m[3][1]) || isnan(matrices[m].m[3][2]) ||
+				    isinf(matrices[m].m[3][0]) || isinf(matrices[m].m[3][1]) || isinf(matrices[m].m[3][2])) {
+					mtx4Copy(&rootMtx, &matrices[m]);
+				}
+			}
+		}
+
+		// Temporarily set fixed-point matrix scale to 1.0 (like bgunRender) so mtxF2LBulk
+		// does not apply bg_scale a second time on top of bodyPos and totalScale.
+		mtx00016760();
+		modelRender(&renderdata, &sHolsterModels[slot].model);
+		mtxF2LBulk(matrices, nummatrices);
+		mtx00016784();
+
+		*gdlptr = renderdata.gdl;
+	}
 }

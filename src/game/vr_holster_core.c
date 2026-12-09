@@ -6,7 +6,7 @@
 /* Rule 51: the game's layout, in zone order (hip, shoulder, chest, right hip, left shoulder): gun 1
  * on the gun-hand shoulder, gun 2 on the other shoulder, gun 3 on the off-hand hip */
 static const int32_t vrhDefaultLayout[VRH_NUM_ZONES - 1] = {
-	VRH_GUN3, VRH_GUN1, VRH_POUCH, VRH_THROW, VRH_GUN2,
+	VRH_GUN2, VRH_POUCH, VRH_GUN3, VRH_GUN1, VRH_THROW,
 };
 
 void vrhInit(struct vrhstate *s, int32_t gun1, int32_t gun2, int32_t gunside)
@@ -79,7 +79,7 @@ static int32_t vrhOtherGunHolster(const struct vrhstate *s, int32_t i, int32_t w
 	int32_t j;
 
 	for (j = VRH_GUN1; j < VRH_NUM_GUNS; j++) {
-		if (j != i && s->holster[j] == weapon) {
+		if (j != i && !(i == VRH_GUN1 && j == VRH_GUN2) && !(i == VRH_GUN2 && j == VRH_GUN1) && s->holster[j] == weapon) {
 			return j;
 		}
 	}
@@ -187,7 +187,7 @@ static void vrhRelease(struct vrhstate *s, int32_t h, int32_t hol, int32_t *fx)
 {
 	int32_t o = 1 - h;
 	int32_t src = s->held[h];
-	int32_t tmp;
+	(void)hol;
 
 	/* Rule 9: a parked hand's release does nothing. While reloading every hand that holds and is
 	 * not the gun side was parked at the start of the tick (rule 33), and rule 31 empties a
@@ -199,7 +199,7 @@ static void vrhRelease(struct vrhstate *s, int32_t h, int32_t hol, int32_t *fx)
 
 	/* Rules 7 and 17: one copy of a pair goes away, the other hand keeps the gun single. Items
 	 * never pair (rule 37), so this is always a gun holster. */
-	if (s->held[o] == src) {
+	if (s->held[o] == src || (src == VRH_GUN1 && s->held[o] == VRH_GUN2) || (src == VRH_GUN2 && s->held[o] == VRH_GUN1)) {
 		vrhEmptyHand(s, h);
 
 		if (s->gunside == h) {
@@ -222,17 +222,6 @@ static void vrhRelease(struct vrhstate *s, int32_t h, int32_t hol, int32_t *fx)
 	/* Rule 40: the gun side stays on this hand, now empty; a gun parked behind an item comes back
 	 * by rule 41 */
 	vrhEmptyHand(s, h);
-
-	/* Rules 6 and 54: at another gun holster the two swap (the other may be empty), else it goes
-	 * home. Rule 40: an item always goes home, and a gun let go in an item zone too. */
-	if (vrhIsGunHolster(src) && vrhIsGunHolster(hol) && hol != src) {
-		tmp = s->holster[hol];
-		s->holster[hol] = s->holster[src];
-		s->holster[src] = tmp;
-		vrhFx(fx, h, VRH_FX_SWAP);
-		return;
-	}
-
 	vrhFx(fx, h, VRH_FX_HOLSTER);
 }
 
@@ -318,15 +307,21 @@ static void vrhPress(struct vrhstate *s, const struct vrhinput *in, int32_t h, i
 		return;
 	}
 
-	/* Rule 4: the other hand's gun from another gun holster goes back. Rule 38: so does an item. */
+	/* Rule 4: the other hand's gun from another gun holster goes back, unless drawing the pair */
 	if (s->held[o] >= 0) {
-		vrhEmptyHand(s, o);
-		vrhFx(fx, o, VRH_FX_HOLSTER);
+		if ((hol == VRH_GUN1 && s->held[o] == VRH_GUN2) || (hol == VRH_GUN2 && s->held[o] == VRH_GUN1)) {
+			// Drawing the other half of the dual-wield pair; don't empty other hand
+		} else {
+			vrhEmptyHand(s, o);
+			vrhFx(fx, o, VRH_FX_HOLSTER);
+		}
 	}
 
 	/* Rules 1, 2 and 4 */
 	s->held[h] = hol;
-	s->gunside = h;
+	if (s->held[o] < 0) {
+		s->gunside = h;
+	}
 	vrhFx(fx, h, VRH_FX_DRAW);
 }
 
@@ -356,12 +351,8 @@ void vrhTick(struct vrhstate *s, const struct vrhinput *in, struct vrhoutput *ou
 		 * finds the copy parked and sends both home (rule 31). Before the buzz and not in a pause
 		 * makes no visible difference: rule 30 mutes the free hand, and rule 11 holsters every
 		 * gun. */
-		/* A lone gun is always in the gun-side hand, so only the other copy of a pair parks */
-		if (in->reloading) {
-			if (s->held[1 - s->gunside] >= 0 && !vrhIsItemSlot(s->held[1 - s->gunside])) {
-				s->parked[1 - s->gunside] = 1;
-			}
-		} else {
+		/* Parking on reload disabled: weapons held in dual-wield remain in hand and are not unequipped */
+		if (!in->reloading) {
 			/* Rule 9 (amended 2026-10-16): out of a reload a parked hand whose grip is held
 			 * unparks at once, no press needed (a grip held through the rack brings the gun
 			 * back). grip[] is the tick's reading: for an untracked hand its last tracked grip
@@ -449,7 +440,11 @@ void vrhWeapon(const struct vrhstate *s, int32_t *weapon, int32_t *dual)
 		*weapon = 0;
 	}
 
-	*dual = s->held[VRH_L] >= 0 && s->held[VRH_L] == s->held[VRH_R];
+	*dual = s->held[VRH_L] >= 0 && s->held[VRH_R] >= 0 && (
+		s->held[VRH_L] == s->held[VRH_R] ||
+		(s->held[VRH_L] == VRH_GUN1 && s->held[VRH_R] == VRH_GUN2) ||
+		(s->held[VRH_L] == VRH_GUN2 && s->held[VRH_R] == VRH_GUN1)
+	);
 }
 
 /* Rules 28 and 43: all five slots. A gun parked behind a lost item unparks at once when its last

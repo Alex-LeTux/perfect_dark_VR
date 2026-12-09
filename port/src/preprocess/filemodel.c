@@ -15,6 +15,11 @@ extern int weaponnum;
 extern s32 g_VrGunLoadWeaponnum;
 extern bool g_VrCopyWepFilemodel;
 extern s32 handnum;
+extern s32 loadingFileNum;
+
+static inline bool isGunModelFile(s32 file) {
+    return (file == 0x0379 || file == 0x0388 || file == 0x04cb || file == 0x04c9 || file == 0x034a || file == 0x035b);
+}
 
 enum contenttype {
     /* 0*/ CT_MODELDEF,
@@ -633,7 +638,7 @@ static u32 convertContent(u8 *dst, u8 *src, u32 src_file_len)
                 if (num_parts) {
                     dstpos = ALIGN8(dstpos);
                 }
-                if (num_parts >= 2) {  // VR
+                if (num_parts >= 2 && !isGunModelFile(loadingFileNum)) {  // VR
                     g_left_arm_node_ofs = PD_BE32(src_parts[0]) & 0x00ffffff;
                     g_right_arm_node_ofs = PD_BE32(src_parts[1]) & 0x00ffffff;
                 }
@@ -939,7 +944,7 @@ static u8 *relinkPointers(u8 *dst, u8 *src)
                 struct marker *gp = parent ? findMarker(parent->parent_src_offset) : NULL;
                 // The weapon being loaded (bgunTickGunLoad), else the global as before
                 s32 loadweapon = g_VrGunLoadWeaponnum >= 0 ? g_VrGunLoadWeaponnum : weaponnum;
-                if (gp) {
+                if (gp && !isGunModelFile(loadingFileNum)) {
                     // Left hand
                     if (gp->src_offset == g_left_arm_node_ofs && loadweapon == WEAPON_UNARMED) {
                         dst_gundl->ptr_opagdl = 0;
@@ -955,8 +960,6 @@ static u8 *relinkPointers(u8 *dst, u8 *src)
                         dst_gundl->ptr_opagdl = 0;
                         dst_gundl->ptr_xlugdl = 0;
                     }
-
-
                 }
                 //--------------------------------------------
 

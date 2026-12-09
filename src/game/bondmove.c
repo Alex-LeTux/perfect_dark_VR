@@ -2,6 +2,11 @@
 
 #include "../vr/vr_input.h"
 
+#define VR_ACTIVATE_GRIP     0
+#define VR_ACTIVATE_A_BUTTON 1
+#define VR_ACTIVATE_B_BUTTON 2
+extern int VrActivateButton;
+
 
 #include "constants.h"
 #include "game/activemenu.h"
@@ -741,6 +746,8 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
     bool cancycleweapons;
     s32 vrtriggertaps = 0; // VR: activate-on-trigger presses, apart from B taps with holsters
     s32 vrdevicetaps = 0; // VR: trigger presses on a device held from the chest pouch
+    bool vrActivateRequested = false;
+    bool vrABlockCycle = false;
     u32 stack;
     f32 increment2;
     f32 newverta;
@@ -1781,6 +1788,10 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
                             : (!gripState && sPrevGripState) ? -1 : 0;
                     if (grabedge > 0) {
                         if (g_Vars.currentplayer->bondmovemode != MOVEMODE_GRAB) {
+                            if (VrActivateButton == VR_ACTIVATE_GRIP) {
+                                g_Vars.currentplayer->activatetimelast = g_Vars.currentplayer->activatetimethis;
+                                g_Vars.currentplayer->activatetimethis = g_Vars.lvframe60;
+                            }
                             g_DisableGrabViaB = false;
                             currentPlayerInteract(false);
                             g_DisableGrabViaB = true;
@@ -1795,9 +1806,44 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
                     }
                     sPrevGripState = gripState;
 
-                    // VR: the once-per-level grab hint when a grabbable object is in grab reach
-                    if (vrHolsterCrateHintDue() && propFindForGripGrab() != NULL) {
-                        vrHolsterCrateHint();
+                    if (!vrHolsterActive()) {
+                        static bool sPrevAnyGripState = false;
+                        static bool sPrevAnyABtnState = false;
+                        static bool sVrAActivatedProp = false;
+                        bool anyGrip = get_button_state(0, "grip") || get_button_state(1, "grip");
+                        bool anyABtn = inputVrFaceButton(1, "a") || inputVrFaceButton(0, "x");
+
+                        if (VrActivateButton == VR_ACTIVATE_GRIP && anyGrip && !sPrevAnyGripState
+                                && g_Vars.currentplayer->bondmovemode != MOVEMODE_GRAB) {
+                            vrActivateRequested = true;
+                        }
+                        if (VrActivateButton == VR_ACTIVATE_A_BUTTON && anyABtn && !sPrevAnyABtnState) {
+                            vrActivateRequested = true;
+                            if (propFindForInteract(false) != NULL) {
+                                sVrAActivatedProp = true;
+                            }
+                        }
+
+                        vrABlockCycle = sVrAActivatedProp;
+                        if (!anyABtn) {
+                            sVrAActivatedProp = false;
+                        }
+
+                        sPrevAnyGripState = anyGrip;
+                        sPrevAnyABtnState = anyABtn;
+                    }
+
+                    // VR: the once-per-level grab / hoverbike hint when in reach
+                    {
+                        struct prop *grabprop = (vrHolsterCrateHintDue() || vrHolsterBikeHintDue())
+                                ? propFindForGripGrab() : NULL;
+                        if (grabprop != NULL) {
+                            if (grabprop->obj && grabprop->obj->type == OBJTYPE_HOVERBIKE) {
+                                vrHolsterBikeHint();
+                            } else {
+                                vrHolsterCrateHint();
+                            }
+                        }
                     }
 
 
@@ -2152,7 +2198,8 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
                     g_Vars.currentplayer->bondactivateorreload | JO_ACTION_RELOAD;
         }
 
-        activatetaps = vrtriggertaps;
+        activatetaps = vrtriggertaps
+                + (VrActivateButton == VR_ACTIVATE_B_BUTTON && !vrHolsterBTapDetonates() ? movedata.btapcount : 0);
 
         // A device in the hand (Night Vision, X-Ray, IR, R-Tracker, cloak, CamSpy): the trigger
         // turns it on or off, as the pause Inventory does. G5 Building's Detonator detonates.
@@ -2161,6 +2208,12 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
             movedata.weaponbackoffset = 0;
             movedata.weaponforwardoffset = 0;
         }
+    } else if (VrActivateButton != VR_ACTIVATE_B_BUTTON) {
+        if (movedata.btapcount && usereloads) {
+            g_Vars.currentplayer->bondactivateorreload =
+                    g_Vars.currentplayer->bondactivateorreload | JO_ACTION_RELOAD;
+        }
+        activatetaps = vrActivateRequested ? 1 : 0;
     }
 
     if (activatetaps) {
@@ -2512,6 +2565,11 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
     // weapon menu), never by a cycle. AI script equips and the firing range still equip directly:
     // the core resyncs on the next draw or release.
     if (vrHolsterActive()) {
+        cancycleweapons = false;
+    }
+    if (!vrHolsterActive() && VrActivateButton == VR_ACTIVATE_A_BUTTON
+            && (vrABlockCycle || propFindForInteract(false) != NULL)
+            && movedata.weaponforwardoffset > 0) {
         cancycleweapons = false;
     }
 

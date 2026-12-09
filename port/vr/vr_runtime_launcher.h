@@ -32,6 +32,12 @@ enum class XrDefaultRuntime {
 // ─────────────────────────────────────────────────────────────────────────────
 
 static std::string vrGetActiveRuntimeJsonPath() {
+    char envPath[MAX_PATH] = {};
+    DWORD envLen = GetEnvironmentVariableA("XR_RUNTIME_JSON", envPath, sizeof(envPath));
+    if (envLen > 0 && envLen < sizeof(envPath)) {
+        return std::string(envPath);
+    }
+
     const char* KEY = "SOFTWARE\\Khronos\\OpenXR\\1";
     HKEY hKey;
 
@@ -74,6 +80,9 @@ static XrDefaultRuntime vrIdentifyRuntime(const std::string& jsonPath) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 static bool vrIsRuntimeAndHMDReady(void) {
+    static XrResult sLastInstErr = XR_SUCCESS;
+    static XrResult sLastSysErr  = XR_SUCCESS;
+
     XrInstanceCreateInfo ci = { XR_TYPE_INSTANCE_CREATE_INFO };
     strncpy(ci.applicationInfo.applicationName, "PDprobe", XR_MAX_APPLICATION_NAME_SIZE - 1);
     ci.applicationInfo.apiVersion = XR_API_VERSION_1_0;
@@ -83,8 +92,13 @@ static bool vrIsRuntimeAndHMDReady(void) {
     XrInstance probe = XR_NULL_HANDLE;
     XrResult r = xrCreateInstance(&ci, &probe);
     if (XR_FAILED(r) || probe == XR_NULL_HANDLE) {
+        if (r != sLastInstErr) {
+            LOGE("[XR Launcher] Probe xrCreateInstance failed: %d", (int)r);
+            sLastInstErr = r;
+        }
         return false;
     }
+    sLastInstErr = XR_SUCCESS;
 
     XrSystemGetInfo sysInfo = { XR_TYPE_SYSTEM_GET_INFO };
     sysInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
@@ -93,8 +107,13 @@ static bool vrIsRuntimeAndHMDReady(void) {
     xrDestroyInstance(probe);
 
     if (XR_FAILED(rs)) {
+        if (rs != sLastSysErr) {
+            LOGE("[XR Launcher] Probe xrGetSystem failed: %d", (int)rs);
+            sLastSysErr = rs;
+        }
         return false;
     }
+    sLastSysErr = XR_SUCCESS;
     return true;
 }
 
@@ -418,6 +437,11 @@ bool vrEnsureDefaultRuntimeRunning() {
     std::string jsonPath = vrGetActiveRuntimeJsonPath();
     XrDefaultRuntime runtimeType = vrIdentifyRuntime(jsonPath);
 
+    static std::string sLastLoggedRuntime;
+    if (jsonPath != sLastLoggedRuntime) {
+        LOGI("[XR Launcher] Active OpenXR runtime: %s", jsonPath.empty() ? "<none>" : jsonPath.c_str());
+        sLastLoggedRuntime = jsonPath;
+    }
     LOGI("[XR Launcher] Runtime unavailable, attempting to launch...");
 
     bool launched = false;

@@ -2748,6 +2748,28 @@ static void vrReloadShoulderHeadPos(f32 *out)
 	vrBodyPointMirror(shoulder, VrLeftHandedMode, out);
 }
 
+/* True if off (view space, cm) is within VRR_SHOULDER_RAD of the clip-source box
+ * (expanded 20 cm down and 10 cm forward from VRR_SHOULDER_* in the body frame). */
+static bool vrReloadAtShoulder(const f32 *off)
+{
+	f32 b[3], cx, cy, cz, dx, dy, dz;
+
+	vrBodyLocal(off, b);
+	if (VrLeftHandedMode) {
+		b[0] = -b[0];
+	}
+
+	cx = VRR_SHOULDER_X;
+	cy = b[1] < VRR_SHOULDER_Y - 20.0f ? VRR_SHOULDER_Y - 20.0f : b[1] > VRR_SHOULDER_Y ? VRR_SHOULDER_Y : b[1];
+	cz = b[2] < VRR_SHOULDER_Z - 10.0f ? VRR_SHOULDER_Z - 10.0f : b[2] > VRR_SHOULDER_Z ? VRR_SHOULDER_Z : b[2];
+
+	dx = b[0] - cx;
+	dy = b[1] - cy;
+	dz = b[2] - cz;
+
+	return dx * dx + dy * dy + dz * dz <= VRR_SHOULDER_RAD * VRR_SHOULDER_RAD;
+}
+
 /* Fills the core input from the controllers and the engine. Returns in *along the off-hand
  * position relative to the gun hand, projected on the rack axis: both are in view space, so the
  * head's motion and rotation cancel out of the difference. The grab areas come from the gun's
@@ -2863,7 +2885,7 @@ static void vrReloadBuildInput(s32 h, struct hand *hand, struct vrreloaddef *def
 
 	in->inclip = sGuided[h];
 	in->inrack = offfree && hasfresh && fresh.hasrack && vrReloadRackDist(def, &fresh, grab) <= def->rackrad;
-	in->atshoulder = offfree && vrReloadDist(off, shoulder) <= VRR_SHOULDER_RAD;
+	in->atshoulder = offfree && vrReloadAtShoulder(off);
 
 	/* A gun pumped after each shot (the Shotgun): its rack is the forend, where the support hand holds
 	 * the gun, so the support grip (vrTwoHandGripHeld: the gun draws its own left hand on the forend
@@ -6419,7 +6441,7 @@ bool vrReloadFreeHandAtAmmo(void)
 	off[1] = gCtrlPos[VRR_CTRL_OFF][1];
 	off[2] = gCtrlPos[VRR_CTRL_OFF][2];
 
-	return vrReloadDist(off, shoulder) <= VRR_SHOULDER_RAD;
+	return vrReloadAtShoulder(off);
 }
 
 #define VRR_SWAP(type, a, b) do { type vrrswaptmp = (a); (a) = (b); (b) = vrrswaptmp; } while (0)

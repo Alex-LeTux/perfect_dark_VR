@@ -1178,6 +1178,10 @@ void modelUpdatePositionNodeMtx(struct modelrenderdata *renderdata, struct model
 			mtx = renderdata->unk00;
 		}
 
+		if (mtx == NULL) {
+			mtx = renderdata->unk00;
+		}
+
 		if (mtx) {
 			mtx4LoadTranslation(&rodata->pos, &spe8);
 			mtx00015be4(mtx, &spe8, &model->matrices[rodata->mtxindex0]);

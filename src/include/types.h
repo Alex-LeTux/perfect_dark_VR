@@ -6172,7 +6172,6 @@ struct extplayerconfig {
     f32 crosshairedgeboundary;
     s32 crosshairhealth;
     s32 crosshairhideunlessaiming;
-    s32 hidesightzoom;
     s32 usereloads;
 };
 

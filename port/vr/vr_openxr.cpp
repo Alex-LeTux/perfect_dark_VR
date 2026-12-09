@@ -1543,7 +1543,8 @@ static bool vr_create_eye_fbos()
         gfx_opengl_connect_multiview_fbo(g_multiviewFBO, g_internalRenderWidth, g_internalRenderHeight);
         return true;
     }
-    else{
+    else {
+        LOGE("vr_create_eye_fbos: FAILED because use_multiview is false (GL_OVR_multiview not supported)");
         return false;
     }
 
@@ -2598,6 +2599,8 @@ extern "C" void vr_poll_events(void)
                             if (br == XR_SUCCESS) {
                                 g_vrState.sessionRunning = true;
                                 LOGI("Session begun");
+                            } else {
+                                LOGE("xrBeginSession failed: %d", (int)br);
                             }
                         }
                         break;

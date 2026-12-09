@@ -152,6 +152,8 @@ s32 vrHolsterGrabPose(void);
  * one, unless it was shown this level. */
 bool vrHolsterCrateHintDue(void);
 void vrHolsterCrateHint(void);
+bool vrHolsterBikeHintDue(void);
+void vrHolsterBikeHint(void);
 
 /* A HUD line in the holsters' message slot: it replaces the holsters' last message (and the last
  * line sent here) at once, queued or showing, instead of waiting for it to time out. For the reload
@@ -258,5 +260,15 @@ void vrHolsterLayoutSet(s32 spot, s32 slot);
 
 /* The game's layout (core rule 51), applied at once */
 void vrHolsterLayoutReset(void);
+
+/* Per-spot 3D model visibility toggles */
+bool vrHolsterSpotShowModelGet(s32 spot);
+void vrHolsterSpotShowModelSet(s32 spot, bool show);
+
+/* Renders holstered weapons and items in view space */
+void vrHolsterRender(Gfx **gdlptr);
+
+/* Resets cached holster model instances */
+void vrHolsterResetModels(void);
 
 #endif

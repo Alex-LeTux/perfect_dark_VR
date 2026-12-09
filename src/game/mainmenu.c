@@ -549,6 +549,8 @@ MenuItemHandlerResult menuhandlerVRManualReloading(s32 operation, struct menuite
 }
 
 
+
+
 MenuItemHandlerResult menuhandlerVRTwoHandedAiming(s32 operation, struct menuitem *item, union handlerdata *data)
 {
     switch (operation) {
@@ -568,7 +570,7 @@ MenuItemHandlerResult menuhandlerVRTwoHandedAiming(s32 operation, struct menuite
 // swaps the two.
 MenuItemHandlerResult menuhandlerVRHolsterSpot(s32 operation, struct menuitem *item, union handlerdata *data)
 {
-    static const char *slots[] = { "Gun 1", "Gun 2", "Gun 3", "Gadgets", "Throwables" };
+    static const char *slots[] = { "One-Handed 1", "One-Handed 2", "Two-Handed", "Gadgets", "Throwables" };
 
     switch (operation) {
         case MENUOP_GETOPTIONCOUNT:
@@ -598,6 +600,104 @@ MenuItemHandlerResult menuhandlerVRHolsterDefault(s32 operation, struct menuitem
     if (operation == MENUOP_SET) {
         vrHolsterLayoutReset();
         g_Vars.modifiedfiles |= MODFILE_GAME;
+    }
+
+    return 0;
+}
+
+#define HOLSTER_ADJ_STEPS ((s32)((HOLSTER_ADJ_MAX - HOLSTER_ADJ_MIN) / HOLSTER_ADJ_STEP))
+
+MenuItemHandlerResult menuhandlerVRHolsterPos(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+    static u8 lastRawValue[3] = { 0xFF, 0xFF, 0xFF };
+    s32 idx = item->param;
+    f32 *target = (idx == 0) ? &VrHolsterChestZ
+                : (idx == 1) ? &VrHolsterShouldersZ
+                             : &VrHolsterHipsY;
+
+    if (idx < 0 || idx > 2) {
+        return 0;
+    }
+
+    switch (operation) {
+        case MENUOP_GETSLIDER: {
+            s32 stepIndex = (s32)roundf((*target - HOLSTER_ADJ_MIN) / HOLSTER_ADJ_STEP);
+            data->slider.value = (u8)roundf((f32)stepIndex * 255.0f / (f32)HOLSTER_ADJ_STEPS);
+            lastRawValue[idx] = data->slider.value;
+            break;
+        }
+        case MENUOP_SET: {
+            s32 delta = (s32)data->slider.value - (s32)lastRawValue[idx];
+
+            if (delta != 0) {
+                s32 currentStep = (s32)roundf((*target - HOLSTER_ADJ_MIN) / HOLSTER_ADJ_STEP);
+                s32 stepDelta = (delta > 0) ? 1 : -1;
+
+                currentStep += stepDelta;
+                if (currentStep < 0) currentStep = 0;
+                if (currentStep > HOLSTER_ADJ_STEPS) currentStep = HOLSTER_ADJ_STEPS;
+
+                *target = HOLSTER_ADJ_MIN + (f32)currentStep * HOLSTER_ADJ_STEP;
+                g_Vars.modifiedfiles |= MODFILE_GAME;
+            }
+
+            lastRawValue[idx] = data->slider.value;
+            break;
+        }
+        case MENUOP_GETSLIDERLABEL:
+            sprintf(data->slider.label, "%+.0fcm", *target);
+            break;
+    }
+
+    return 0;
+}
+
+MenuItemHandlerResult menuhandlerVRActivateButton(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+    static const char *options[] = { "B Button", "A Button", "Grip" };
+    static const int values[] = { VR_ACTIVATE_B_BUTTON, VR_ACTIVATE_A_BUTTON, VR_ACTIVATE_GRIP };
+
+    switch (operation) {
+        case MENUOP_GETOPTIONCOUNT:
+            data->dropdown.value = ARRAYCOUNT(options);
+            break;
+        case MENUOP_GETOPTIONTEXT: {
+            s32 i = (s32)data->dropdown.value;
+            return (uintptr_t)options[i >= 0 && i < ARRAYCOUNT(options) ? i : 0];
+        }
+        case MENUOP_GETSELECTEDINDEX: {
+            s32 idx = 0;
+            for (s32 i = 0; i < (s32)ARRAYCOUNT(values); i++) {
+                if (values[i] == VrActivateButton) {
+                    idx = i;
+                    break;
+                }
+            }
+            data->dropdown.value = idx;
+            break;
+        }
+        case MENUOP_SET: {
+            s32 i = (s32)data->dropdown.value;
+            if (i >= 0 && i < (s32)ARRAYCOUNT(values)) {
+                VrActivateButton = values[i];
+                g_Vars.modifiedfiles |= MODFILE_GAME;
+            }
+            break;
+        }
+    }
+
+    return 0;
+}
+
+MenuItemHandlerResult menuhandlerVRHolsterSpotShowModel(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+    switch (operation) {
+        case MENUOP_GET:
+            return vrHolsterSpotShowModelGet(item->param) ? true : false;
+        case MENUOP_SET:
+            vrHolsterSpotShowModelSet(item->param, data->checkbox.value ? true : false);
+            g_Vars.modifiedfiles |= MODFILE_GAME;
+            break;
     }
 
     return 0;
@@ -779,6 +879,129 @@ struct menudialogdef g_VRDisplayOptionsMenuDialog = {
         NULL,
 };
 
+// --- 3a-1. Visible 3D Models ---
+struct menuitem g_VRHolsterShowModelsMenuItems[] = {
+        {
+                MENUITEMTYPE_CHECKBOX,
+                0,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Left Shoulder (Only Gadgets & Throwables)",
+                0,
+                menuhandlerVRHolsterSpotShowModel,
+        },
+        {
+                MENUITEMTYPE_CHECKBOX,
+                1,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Right Shoulder (Only Gadgets & Throwables)",
+                0,
+                menuhandlerVRHolsterSpotShowModel,
+        },
+        {
+                MENUITEMTYPE_CHECKBOX,
+                2,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Chest",
+                0,
+                menuhandlerVRHolsterSpotShowModel,
+        },
+        {
+                MENUITEMTYPE_CHECKBOX,
+                3,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Left Hip",
+                0,
+                menuhandlerVRHolsterSpotShowModel,
+        },
+        {
+                MENUITEMTYPE_CHECKBOX,
+                4,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Right Hip",
+                0,
+                menuhandlerVRHolsterSpotShowModel,
+        },
+        {
+                MENUITEMTYPE_SEPARATOR,
+                0,
+                0,
+                0x000000c8,
+                0,
+                NULL,
+        },
+        {
+                MENUITEMTYPE_SELECTABLE,
+                0,
+                MENUITEMFLAG_SELECTABLE_CLOSESDIALOG,
+                L_OPTIONS_219,   // "Back"
+                0,
+                NULL,
+        },
+        { MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_VRHolsterShowModelsMenuDialog = {
+        MENUDIALOGTYPE_DEFAULT,
+        (uintptr_t)"Visible 3D Models",
+        g_VRHolsterShowModelsMenuItems,
+        menudialogVROptions,
+        MENUDIALOGFLAG_LITERAL_TEXT,
+        NULL,
+};
+
+struct menuitem g_VRHolsterPosMenuItems[] = {
+        {
+                MENUITEMTYPE_SLIDER,
+                0,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Chest Depth",
+                0xff,
+                menuhandlerVRHolsterPos,
+        },
+        {
+                MENUITEMTYPE_SLIDER,
+                1,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Shoulder Depth",
+                0xff,
+                menuhandlerVRHolsterPos,
+        },
+        {
+                MENUITEMTYPE_SLIDER,
+                2,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Hip Height",
+                0xff,
+                menuhandlerVRHolsterPos,
+        },
+        {
+                MENUITEMTYPE_SEPARATOR,
+                0,
+                0,
+                0x000000c8,
+                0,
+                NULL,
+        },
+        {
+                MENUITEMTYPE_SELECTABLE,
+                0,
+                MENUITEMFLAG_SELECTABLE_CLOSESDIALOG,
+                L_OPTIONS_219,   // "Back"
+                0,
+                NULL,
+        },
+        { MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_VRHolsterPosMenuDialog = {
+        MENUDIALOGTYPE_DEFAULT,
+        (uintptr_t)"Holster Position Adjustment",
+        g_VRHolsterPosMenuItems,
+        menudialogVROptions,
+        MENUDIALOGFLAG_LITERAL_TEXT,
+        NULL,
+};
+
 // --- 3a. Holster Layout (from Weapons & Gameplay) ---
 // The spots by their physical side; the defaults (gun 1 on the gun-hand shoulder, gun 2 on the
 // other shoulder, gun 3 on the off-hand hip) follow the left-handed setting.
@@ -822,6 +1045,30 @@ struct menuitem g_VRHolsterLayoutMenuItems[] = {
                 (uintptr_t)"Right Hip",
                 0,
                 menuhandlerVRHolsterSpot,
+        },
+        {
+                MENUITEMTYPE_SEPARATOR,
+                0,
+                0,
+                0x000000c8,
+                0,
+                NULL,
+        },
+        {
+                MENUITEMTYPE_SELECTABLE,
+                0,
+                MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Visible 3D Models...\n",
+                0,
+                (void *)&g_VRHolsterShowModelsMenuDialog,
+        },
+        {
+                MENUITEMTYPE_SELECTABLE,
+                0,
+                MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Holster Position Adjustment...\n",
+                0,
+                (void *)&g_VRHolsterPosMenuDialog,
         },
         {
                 MENUITEMTYPE_SELECTABLE,
@@ -873,7 +1120,7 @@ struct menuitem g_VRWeaponsOptionsMenuItems[] = {
                 MENUITEMTYPE_CHECKBOX,
                 0,
                 MENUITEMFLAG_LITERAL_TEXT,
-                (uintptr_t)"Manual Reload [WIP]",
+                (uintptr_t)"Manual Reload",
                 0,
                 menuhandlerVRManualReloading,
         },
@@ -963,6 +1210,14 @@ struct menuitem g_VRControlsOptionsMenuItems[] = {
                 (uintptr_t)"Left Stick Click to Crouch",
                 0,
                 menuhandlerVRStickClickToCrouch,
+        },
+        {
+                MENUITEMTYPE_DROPDOWN,
+                0,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Door / Activate Button",
+                0,
+                menuhandlerVRActivateButton,
         },
         {
                 MENUITEMTYPE_SLIDER,
@@ -4568,6 +4823,7 @@ struct menuitem g_SoloMissionOptionsMenuItems[] = {
                 0,
                 (void *)&gVROptionsMenuDialog,
         },
+/*
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4576,6 +4832,7 @@ struct menuitem g_SoloMissionOptionsMenuItems[] = {
                 0,
                 (void *)&g_MissionControlOptionsMenuDialog,
         },
+*/
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4614,6 +4871,7 @@ struct menuitem g_2PMissionOptionsHMenuItems[] = {
                 0,
                 (void *)&g_2PMissionVideoOptionsMenuDialog,
         },
+/*
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4622,6 +4880,7 @@ struct menuitem g_2PMissionOptionsHMenuItems[] = {
                 0,
                 (void *)&g_MissionControlOptionsMenuDialog,
         },
+*/
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4676,6 +4935,7 @@ struct menuitem g_2PMissionOptionsVMenuItems[] = {
                 0,
                 (void *)&g_2PMissionVideoOptionsMenuDialog,
         },
+/*
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4688,6 +4948,7 @@ struct menuitem g_2PMissionOptionsVMenuItems[] = {
                 (void *)&g_MissionControlOptionsMenuDialog,
 #endif
         },
+*/
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4742,6 +5003,7 @@ struct menuitem g_CiOptionsMenuItems[] = {
                 0,
                 (void *)&gVROptionsMenuDialog,
         },
+/*
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,
@@ -4750,6 +5012,7 @@ struct menuitem g_CiOptionsMenuItems[] = {
                 3,
                 (void *)&g_CiControlOptionsMenuDialog,
         },
+*/
         {
                 MENUITEMTYPE_SELECTABLE,
                 0,

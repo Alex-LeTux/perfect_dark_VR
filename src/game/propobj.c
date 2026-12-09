@@ -22,6 +22,7 @@
 #include "game/ceil.h"
 #include "game/bondgun.h"
 #include "game/vr_holster.h"
+#include "../../port/vr/vr_settings.h"
 #include "game/gunfx.h"
 #include "game/game_0b0fd0.h"
 #include "game/modelmgr.h"
@@ -16236,7 +16237,7 @@ bool propobjInteract(struct prop *prop)
 		} else {
 			result = propPickupByPlayer(prop, 1);
 		}
-    } else if (currentPlayerTryMountHoverbike(prop) == false
+    } else if (((!g_DisableGrabViaB && VrActivateButton != VR_ACTIVATE_GRIP) || currentPlayerTryMountHoverbike(prop) == false)
                && !g_DisableGrabViaB // VR Grab only whehe grip button pressed
                && (obj->flags3 & OBJFLAG3_GRABBABLE)
                && g_Vars.currentplayer->bondmovemode == MOVEMODE_WALK

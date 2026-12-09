@@ -856,19 +856,6 @@ struct menudialogdef g_ExtendedMenuDialog = {
 
 static MenuItemHandlerResult menuhandlerSelectPlayer(s32 operation, struct menuitem *item, union handlerdata *data);
 
-static MenuItemHandlerResult menuhandlerHideSightZoom(s32 operation, struct menuitem *item, union handlerdata *data)
-{
-    switch (operation) {
-        case MENUOP_GET:
-            return g_PlayerExtCfg[g_ExtMenuPlayer].hidesightzoom;
-        case MENUOP_SET:
-            g_PlayerExtCfg[g_ExtMenuPlayer].hidesightzoom = data->checkbox.value;
-            break;
-    }
-
-    return 0;
-}
-
 static MenuItemHandlerResult menuhandlerCrosshairHideUnlessAiming(s32 operation, struct menuitem *item, union handlerdata *data)
 {
     switch (operation) {
@@ -2548,14 +2535,6 @@ struct menuitem g_ExtendedGameMenuItems[] = {
 	// 	10,
 	// 	menuhandlerCrosshairEdgeBoundary,
 	// },
-        {
-                MENUITEMTYPE_CHECKBOX,
-                0,
-                MENUITEMFLAG_LITERAL_TEXT,
-                (uintptr_t)"Hide Scope Overlay",
-                0,
-                menuhandlerHideSightZoom,
-        },
         {
                 MENUITEMTYPE_CHECKBOX,
                 0,

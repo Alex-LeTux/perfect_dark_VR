@@ -257,7 +257,7 @@ bool VrlaserDotForALL = false;
 
 // VR manual reload: also turns on the body holsters (draw from the left hip or over the right
 // shoulder). The two work together or not at all.
-bool VrManualReloading = false;
+bool VrManualReloading = true;
 
 // ===== VR gun / hand placement ==============================================================
 // The geometry here was established by measurement rather than guesswork and is now baked in.
@@ -284,6 +284,7 @@ f32 vrGetBodyYaw(void) { return VrBodyYaw; } // for vr_reload.c (shoulder clip p
 float VrFistClenchAmt = 0.0f;  // 0 = open, 1 = closed; eased, shared by the pose and render paths
 //Vr Recoil -----------------------------------------------------------
 void vrRecoilNotifyShotFired(int handnum);
+float VrMaulerCharge = 0.0f;
 extern bool VrWeaponRecoil;
 bool VR_FUNC_SECONDARY = false; // For vr_input.cpp / recoil
 //---
@@ -602,7 +603,12 @@ static const struct vrheldfit g_VrHeldFits[] = {
     { WEAPON_DISGUISE41,     1.0f, -11.0f,    5.5f,  -80.0f, { -2.6f, 6.0f, -3.3f }, 87.0f },
     { WEAPON_DOORDECODER,    1.0f,   0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // 102 x 26 x 134 units
     { WEAPON_COMMSRIDER,     1.0f,   0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // PchrbugZ, held from the chest pouch
+    { WEAPON_TRACERBUG,      1.0f,   0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // PchrbugZ
+    { WEAPON_TARGETAMPLIFIER, 1.0f,  0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // PtargetampZ
     { WEAPON_EXPLOSIVES,     1.0f,   0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // PexplosivebrickZ
+    { WEAPON_SKEDARBOMB,     0.5f,   0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // PskedarbombZ
+    { WEAPON_SUITCASE,       0.5f, -11.0f,    5.5f,  -80.0f, { -2.6f, 6.0f, -3.3f }, 87.0f }, // PchrbriefcaseZ
+    { WEAPON_COMBATBOOST,   10.0f,   0.0f,    0.0f,    0.0f, VR_HELD_HOLD }, // PchrspeedpillZ (combat boost)
     // G5 Building's Detonator only (vrHolsterIsG5Detonator): the detonator's box middle in its own
     // matrix's frame (GremotemineZ part 0x29, matrices 34 to 36: 32 x 173 x 71 units), placed by
     // vrG5DetonatorPlace
@@ -903,6 +909,7 @@ static Mtxf      g_VrFistOpenSp2c4; // the same root with the open hand's roll, 
 #define VR_FIST_OPEN_MAX_MTX 40
 static Mtxf      g_VrFistOpenMtx[VR_FIST_OPEN_MAX_MTX];
 static bool      g_VrFistReady = false;
+static void      vrHolsterSetEquipPose(struct guncmd* equip, s32 handnum, struct hand* hand);
 
 // The fists root from the free left-hand frame for a clench amount (0 open, 1 closed): the grip roll
 // about the hand's own forward axis, to line the thumb up with the controller (the clenched anim-1002
@@ -2507,6 +2514,10 @@ void bgun0f098030(struct hand* hand, struct modeldef* modeldef)
         bgunSetPartVisible(MODELPART_HAND_RIGHT, false, hand, modeldef);
         bgunSetPartVisible(MODELPART_REMOTEMINE_MINE, false, hand, modeldef);
         bgunSetPartVisible(MODELPART_REMOTEMINE_DETONATOR, true, hand, modeldef);
+    } else if (hand->gset.weaponnum == WEAPON_REMOTEMINE
+               && hand == &g_Vars.currentplayer->hands[HAND_RIGHT]
+               && bgunGetAmmoCount(AMMOTYPE_REMOTE_MINE) <= 0) {
+        bgunSetPartVisible(MODELPART_REMOTEMINE_MINE, false, hand, modeldef);
     }
 
     for (i = 0; i < 2; i++) {
@@ -3324,7 +3335,7 @@ s32 bgunTickIncIdle(struct handweaponinfo* info, s32 handnum, struct hand* hand,
 
             // Consider switching to another weapon
             if (weaponHasFlag(info->weaponnum, WEAPONFLAG_THROWABLE)
-                && (info->weaponnum != WEAPON_REMOTEMINE || handnum != HAND_LEFT)
+                && info->weaponnum != WEAPON_REMOTEMINE
                 && bgunSetState(handnum, HANDSTATE_AUTOSWITCH)) {
                 return lvupdate;
             }
@@ -3332,7 +3343,7 @@ s32 bgunTickIncIdle(struct handweaponinfo* info, s32 handnum, struct hand* hand,
             // Consider switching to other gun function
             usesec = FUNCISSEC();
 
-            if (usesec == gunfunc) {
+            if (usesec == gunfunc && info->weaponnum != WEAPON_REMOTEMINE) {
                 sp30 = bgun0f098ca0(1 - hand->gset.weaponfunc, info, hand);
 
                 if (bgun0f099188(hand, 1 - hand->gset.weaponfunc)
@@ -3907,6 +3918,15 @@ s32 bgunTickIncReload(struct handweaponinfo* info, s32 handnum, struct hand* han
             hand->count = 0;
 
             if (bgunSetState(handnum, HANDSTATE_IDLE)) {
+                if (handnum == HAND_RIGHT
+                    && hand->gset.weaponnum == WEAPON_REMOTEMINE
+                    && !vrHolsterIsG5Detonator(hand->gset.weaponnum)
+                    && bgunGetAmmoCount(AMMOTYPE_REMOTE_MINE) <= 0) {
+                    struct weapon *w = weaponFindById(WEAPON_REMOTEMINE);
+                    if (w != NULL) {
+                        vrHolsterSetEquipPose(w->equip_animation, handnum, hand);
+                    }
+                }
                 return lvupdate;
             }
         }
@@ -4334,6 +4354,25 @@ bool bgun0f09aba4(struct hand* hand, struct handweaponinfo* info, s32 handnum, s
             ctrlIndex = (handnum == HAND_RIGHT ? 0 : 1);
         }
 
+        recoildist = func->recoildist;
+        recoilangle = func->recoilangle;
+
+        if (hand->gset.weaponnum == WEAPON_MAULER && hand->gset.weaponfunc == FUNC_SECONDARY) {
+            f32 frac = hand->matmot1 / 3.0f;
+            if (frac < 0.0f) frac = 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            recoildist = 4.0f + 12.0f * frac;
+            recoilangle = 8.0f + 28.0f * frac;
+        }
+
+        // VR: a gun with a kick (the revolvers, Task H4) takes none of the engine's turn or push, its
+        // drawn pose kicked instead (vrGunKickApply); unk24, unk25 and recoverytime60, the lockout
+        // between shots, are unchanged
+        if (vrGunKickDef(handnum) != NULL) {
+            recoildist = 0.0f;
+            recoilangle = 0.0f;
+        }
+
         if (hand->stateflags & HANDSTATEFLAG_00000040) {
             if (unk27 > frames - hand->statevar1) {
                 mult1 = cosf((f32)(unk27 - frames + hand->statevar1) * 1.5707963705063f / (f32)unk27) * 0.5f + 0.5f;
@@ -4392,24 +4431,11 @@ bool bgun0f09aba4(struct hand* hand, struct handweaponinfo* info, s32 handnum, s
 
             }
             else {
-                mtx4LoadIdentity(&hand->posrotmtx);
-                hand->useposrot = false;
                 return true;
             }
         }
 
         if (frames < sum && (hand->stateflags & HANDSTATEFLAG_00000040) == 0) {
-            recoildist = func->recoildist;
-            recoilangle = func->recoilangle;
-
-            // VR: a gun with a kick (the revolvers, Task H4) takes none of the engine's turn or push, its
-            // drawn pose kicked instead (vrGunKickApply); unk24, unk25 and recoverytime60, the lockout
-            // between shots, are unchanged
-            if (vrGunKickDef(handnum) != NULL) {
-                recoildist = 0.0f;
-                recoilangle = 0.0f;
-            }
-
             if (frames < unk24) {
                 mult2 = sinf(frames * 1.5707963705063f / (f32)unk24);
             }
@@ -5166,6 +5192,15 @@ s32 bgunTickIncAttack(struct handweaponinfo* info, s32 handnum, struct hand* han
             }
 
             if (bgunSetState(handnum, HANDSTATE_IDLE)) {
+                if (handnum == HAND_RIGHT
+                    && hand->gset.weaponnum == WEAPON_REMOTEMINE
+                    && !vrHolsterIsG5Detonator(hand->gset.weaponnum)
+                    && bgunGetAmmoCount(AMMOTYPE_REMOTE_MINE) <= 0) {
+                    struct weapon *w = weaponFindById(WEAPON_REMOTEMINE);
+                    if (w != NULL) {
+                        vrHolsterSetEquipPose(w->equip_animation, handnum, hand);
+                    }
+                }
                 return lvupdate;
             }
         }
@@ -5572,7 +5607,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo* info, s32 handnum, struct hand* 
             }
 
             if (weaponHasFlag(info->weaponnum, WEAPONFLAG_THROWABLE)
-                && (info->weaponnum != WEAPON_REMOTEMINE || handnum != HAND_LEFT)
+                && info->weaponnum != WEAPON_REMOTEMINE
                 && !vrHolsterIsG5Detonator(info->weaponnum) // VR: no rounds by design (bgunTickIncIdle)
                 && bgun0f098ca0(0, info, hand) < 0
                 && bgunSetState(handnum, HANDSTATE_AUTOSWITCH)) {
@@ -5767,6 +5802,15 @@ s32 bgunTickIncChangeGun(struct handweaponinfo* info, s32 handnum, struct hand* 
         }
         else {
             if (bgunSetState(handnum, HANDSTATE_IDLE)) {
+                if (handnum == HAND_RIGHT
+                    && hand->gset.weaponnum == WEAPON_REMOTEMINE
+                    && !vrHolsterIsG5Detonator(hand->gset.weaponnum)
+                    && bgunGetAmmoCount(AMMOTYPE_REMOTE_MINE) <= 0) {
+                    struct weapon *w = weaponFindById(WEAPON_REMOTEMINE);
+                    if (w != NULL) {
+                        vrHolsterSetEquipPose(w->equip_animation, handnum, hand);
+                    }
+                }
                 return lvupdate;
             }
         }
@@ -5882,6 +5926,16 @@ void vr_gun_pos_rot(int handnum, struct hand* hand) {
                 off.x = -2.0f; off.y = 12.0f; off.z = -12.0f;
             } else {
                 off.x = 2.0f; off.y = 12.0f; off.z = -12.0f;
+            }
+            break;
+
+        case WEAPON_REMOTEMINE:
+            if (!VrLeftHandedMode && handnum == HAND_LEFT) {
+                off.x = -20.0f;  off.y = 16.0f; off.z = -10.0f;
+            } else if (VrLeftHandedMode && handnum == HAND_LEFT) {           
+                off.x = 20.0f;  off.y = 16.0f; off.z = -10.0f;
+            } else {
+                off.x = 0.0f;  off.y = 16.0f; off.z = -4.0f;
             }
             break;
 
@@ -6890,13 +6944,6 @@ void bgunTickMasterLoad(void)
             }
 
             filenum = weaponGetFileNum(newweaponnum);
-
-#ifndef PLATFORM_N64
-            // VR: the combat boost is held as the data uplink (invitem_combatboost)
-            if (newweaponnum == WEAPON_COMBATBOOST) {
-                filenum = FILE_GCOMMSUPLINK;
-            }
-#endif
 
             if (player->gunctrl.masterloadstate != MASTERLOADSTATE_LOADED || newweaponnum != player->gunctrl.gunmemtype) {
                 if (filenum) {
@@ -8679,9 +8726,8 @@ void bgunTickSwitch2(void)
                 bgunKnifeReset();
             }
 
-            // VR holsters: the remote mine is a single, with no detonator in the left hand: the off
-            // hand stays free (the fists draw it) and a B tap detonates (vrHolsterBTapDetonates)
-            if (ctrl->weaponnum == WEAPON_REMOTEMINE && !vrHolsterActive()) {
+            // Remote mine: equip the detonator in the left hand as well (except G5 Building's 0-ammo detonator)
+            if (ctrl->weaponnum == WEAPON_REMOTEMINE && !vrHolsterIsG5Detonator(ctrl->weaponnum)) {
                 ctrl->dualwielding = true;
             }
 
@@ -10742,6 +10788,14 @@ void bgunCreateFx(struct hand* hand, s32 handnum, struct weaponfunc* funcdef, s3
 
 
         // --- notifie le recul VR ---
+        if (weaponnum == WEAPON_MAULER && hand->gset.weaponfunc == FUNC_SECONDARY) {
+            f32 frac = hand->matmot1 / 3.0f;
+            if (frac < 0.0f) frac = 0.0f;
+            if (frac > 1.0f) frac = 1.0f;
+            VrMaulerCharge = frac;
+        } else {
+            VrMaulerCharge = 0.0f;
+        }
         vrRecoilNotifyShotFired(handnum);
         //---
 
@@ -13681,53 +13735,12 @@ GLOBAL_ASM(
 .L0f0a7bfc:
 /*  f0a7bfc:	26940001 */ 	addiu	$s4, $s4, 0x1
 /*  f0a7c00:	24010002 */ 	addiu	$at, $zero, 0x2
-/*  f0a7c04:	1681fe04 */ 	bne	$s4, $at, .L0f0a7418
-/*  f0a7c08:	261007a4 */ 	addiu	$s0, $s0, 0x7a4
-/*  f0a7c0c:	afb500e4 */ 	sw	$s5, 0xe4($sp)
-/*  f0a7c10:	0fc2baf8 */ 	jal	casingsRender
-/*  f0a7c14:	27a4014c */ 	addiu	$a0, $sp, 0x14c
-/*  f0a7c18:	0fc5d8a6 */ 	jal	zbufSwap
-/*  f0a7c1c:	00000000 */ 	nop
-/*  f0a7c20:	0fc5d8ab */ 	jal	zbufConfigureRdp
-/*  f0a7c24:	8fa4014c */ 	lw	$a0, 0x14c($sp)
-/*  f0a7c28:	afa2014c */ 	sw	$v0, 0x14c($sp)
-/*  f0a7c2c:	0c002c74 */ 	jal	vi0000b1d0
-/*  f0a7c30:	00402025 */ or $a0, $v0, $zero
-/*  f0a7c34:	244e0008 */ 	addiu	$t6, $v0, 0x8
-/*  f0a7c38:	afae014c */ 	sw	$t6, 0x14c($sp)
-/*  f0a7c3c:	0c002f40 */ 	jal	viGetViewLeft
-/*  f0a7c40:	00408825 */ or $s1, $v0, $zero
-/*  f0a7c44:	00028400 */ 	sll	$s0, $v0, 0x10
-/*  f0a7c48:	00106403 */ 	sra	$t4, $s0, 0x10
-/*  f0a7c4c:	0c002f44 */ 	jal	viGetViewTop
-/*  f0a7c50:	01808025 */ or $s0, $t4, $zero
-/*  f0a7c54:	44824000 */ 	mtc1	$v0, $f8
-/*  f0a7c58:	44902000 */ 	mtc1	$s0, $f4
-/*  f0a7c5c:	3c014080 */ 	lui	$at, 0x4080
-/*  f0a7c60:	468042a0 */ 	cvt.s.w	$f10, $f8
-/*  f0a7c64:	44810000 */ 	mtc1	$at, $f0
-/*  f0a7c68:	3c01ed00 */ 	lui	$at, 0xed00
-/*  f0a7c6c:	468021a0 */ 	cvt.s.w	$f6, $f4
-/*  f0a7c70:	46005402 */ 	mul.s	$f16, $f10, $f0
-/*  f0a7c74:	00000000 */ 	nop
-/*  f0a7c78:	46003202 */ 	mul.s	$f8, $f6, $f0
-/*  f0a7c7c:	4600848d */ 	trunc.w.s	$f18, $f16
-/*  f0a7c80:	4600428d */ 	trunc.w.s	$f10, $f8
-/*  f0a7c84:	44089000 */ 	mfc1	$t0, $f18
-/*  f0a7c88:	44195000 */ 	mfc1	$t9, $f10
-/*  f0a7c8c:	310b0fff */ 	andi	$t3, $t0, 0xfff
-/*  f0a7c90:	01616825 */ or $t5, $t3, $at
-/*  f0a7c94:	332f0fff */ 	andi	$t7, $t9, 0xfff
-/*  f0a7c98:	000f4b00 */ 	sll	$t1, $t7, 0xc
-/*  f0a7c9c:	01a97025 */ or $t6, $t5, $t1
-/*  f0a7ca0:	0c002f22 */ 	jal	viGetViewWidth
-/*  f0a7ca4:	ae2e0000 */ 	sw	$t6, 0x0($s1)
-/*  f0a7ca8:	00029400 */ 	sll	$s2, $v0, 0x10
-/*  f0a7cac:	00126403 */ 	sra	$t4, $s2, 0x10
-/*  f0a7cb0:	0c002f40 */ 	jal	viGetViewLeft
-/*  f0a7cb4:	01809025 */ or $s2, $t4, $zero
-/*  f0a7cb8:	0002a400 */ 	sll	$s4, $v0, 0x10
 /*  f0a7cbc:	00145403 */ 	sra	$t2, $s4, 0x10
+/*  f0a7cc0:	0c002f44 */ 	jal	viGetViewTop
+/*  f0a7cc4:	0140a025 */ or $s4, $t2, $zero
+/*  f0a7cc8:	00028400 */ 	sll	$s0, $v0, 0x10
+/*  f0a7ccc:	00104403 */ 	sra	$t0, $s0, 0x10
+/*  f0a7cd0:	0c002f26 */ 	jal	viGetViewHeight
 /*  f0a7cc0:	0c002f44 */ 	jal	viGetViewTop
 /*  f0a7cc4:	0140a025 */ or $s4, $t2, $zero
 /*  f0a7cc8:	00028400 */ 	sll	$s0, $v0, 0x10
@@ -14688,7 +14701,7 @@ static bool vrOffHandIsFree(struct player *player)
 
     // weapons whose off-hand legitimately isn't free
     if (wep == WEAPON_UNARMED || wep == WEAPON_NONE) return false;  // already real fists on both hands
-    if (wep == WEAPON_REMOTEMINE && !vrHolsterActive()) return false; // left hand holds the detonator
+    if (wep == WEAPON_REMOTEMINE && !vrHolsterIsG5Detonator(wep)) return false; // left hand holds the detonator
     if (vrLaserOnOffHand(wep)) return false; // worn on the off hand (holsters off)
 
     // asset / load-state safety
@@ -15624,7 +15637,7 @@ void bgunRender(Gfx * *gdlptr)
                 {
                     f32 want = (VrFistClench
                                 && !VrTwoHandsGun(g_Vars.currentplayer->gunctrl.weaponnum)
-                                && get_button_state(VrLeftHandedMode ? 1 : 0, "grip")) ? 1.0f : 0.0f;
+                                && get_button_state(0, "grip")) ? 1.0f : 0.0f;
                     VrFistClenchAmt += (want - VrFistClenchAmt) * 0.35f;
                 }
 
@@ -16035,6 +16048,8 @@ void bgunRender(Gfx * *gdlptr)
 
     sVrLeftDiagLen = 0;
     g_VrHandRenderDump = false;
+
+    vrHolsterRender(&gdl);
 
     casingsRender(&gdl);
     zbufSwap();
@@ -17717,7 +17732,7 @@ void bgunTickGameplay(bool triggeron) {
     // (activate the secondary function without going through B + right trigger)
     // With holsters the free hand's trigger does nothing while the gun side holds an item (its gun
     // is parked): a B tap detonates instead (vrHolsterBTapDetonates, bmoveProcessInput)
-    if (hand->gset.weaponnum == WEAPON_REMOTEMINE && leftTrigPressed && !vrHolsterActive()) {
+    if (hand->gset.weaponnum == WEAPON_REMOTEMINE && leftTrigPressed && !vrHolsterIsG5Detonator(hand->gset.weaponnum)) {
         g_Vars.currentplayer->gunctrl.invertgunfunc = true;
         g_Vars.currentplayer->hands[HAND_RIGHT].activatesecondary = true;
     }else if (hand->gset.weaponnum == WEAPON_REMOTEMINE && triggeron){
@@ -17828,22 +17843,36 @@ void bgunSetAimPos(struct coord* coord)
     player->hands[HAND_LEFT].aimpos.z = coord->z;
 }
 
+static s32 s_bgunHitPosHand = -1;
+
+void bgunSetHitPosHand(s32 handnum)
+{
+    s_bgunHitPosHand = handnum;
+}
+
 void bgunSetHitPos(struct coord* coord)
 {
     struct player* player = g_Vars.currentplayer;
 
-    player->hands[HAND_LEFT].hitpos.x = player->hands[HAND_RIGHT].hitpos.x = coord->x;
-    player->hands[HAND_LEFT].hitpos.y = player->hands[HAND_RIGHT].hitpos.y = coord->y;
-    player->hands[HAND_LEFT].hitpos.z = player->hands[HAND_RIGHT].hitpos.z = coord->z;
+    if (s_bgunHitPosHand == HAND_RIGHT || s_bgunHitPosHand == HAND_LEFT) {
+        player->hands[s_bgunHitPosHand].hitpos.x = coord->x;
+        player->hands[s_bgunHitPosHand].hitpos.y = coord->y;
+        player->hands[s_bgunHitPosHand].hitpos.z = coord->z;
+    } else {
+        player->hands[HAND_LEFT].hitpos.x = player->hands[HAND_RIGHT].hitpos.x = coord->x;
+        player->hands[HAND_LEFT].hitpos.y = player->hands[HAND_RIGHT].hitpos.y = coord->y;
+        player->hands[HAND_LEFT].hitpos.z = player->hands[HAND_RIGHT].hitpos.z = coord->z;
+    }
 }
 
 void bgun0f0a9494(u32 operation)
 {
     switch (operation) {
         case 0:
-            g_Vars.currentplayer->hands[HAND_LEFT].hasdotinfo = g_Vars.currentplayer->hands[HAND_RIGHT].hasdotinfo = false;
+            g_Vars.currentplayer->hands[HAND_RIGHT].hasdotinfo = false;
             break;
         case 1:
+            g_Vars.currentplayer->hands[HAND_LEFT].hasdotinfo = false;
             break;
     }
 }

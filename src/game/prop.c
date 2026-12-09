@@ -703,6 +703,7 @@ struct prop *shotCalculateHits(s32 handnum, bool isshooting, struct coord *gunpo
     struct prop *hitprop;
 
     bgun0f0a9494(arg6);
+    bgunSetHitPosHand(handnum);
 
     shotdata.gunpos3d.x = gunpos3d->x;
     shotdata.gunpos3d.y = gunpos3d->y;
@@ -1064,6 +1065,7 @@ struct prop *shotCalculateHits(s32 handnum, bool isshooting, struct coord *gunpo
         }
     }
 
+    bgunSetHitPosHand(-1);
     return result;
 }
 
@@ -1207,6 +1209,7 @@ struct prop *propFindAimingAt(s32 handnum, bool isshooting, u32 context)
                                             4294836224, PLAYERCOUNT() >= 2);
 
 
+    bgunSetHitPosHand(-1);
     return result;
 }
 
@@ -1546,25 +1549,21 @@ void handTickAttack(s32 handnum)
 
         switch (type) {
             case HANDATTACKTYPE_SHOOT:
-                // Always execute if right hand, but if left hand then execute if
-                // right hand is not (ie. prevent firing both guns on the same tick)
-                if (handnum == HAND_RIGHT || !bgunIsFiring(HAND_RIGHT)) {
-                    chrUncloakTemporarily(g_Vars.currentplayer->prop->chr);
-                    mpstatsIncrementPlayerShotCount2(&gset, 0);
+                chrUncloakTemporarily(g_Vars.currentplayer->prop->chr);
+                mpstatsIncrementPlayerShotCount2(&gset, 0);
 
-                    if (weaponnum == WEAPON_SHOTGUN) {
-                        shotCreate(handnum, true, true, 1, true);
-                        shotCreate(handnum, true, true, 1, true);
-                        shotCreate(handnum, true, true, 1, true);
-                        shotCreate(handnum, true, true, 1, true);
-                        shotCreate(handnum, true, true, 1, true);
-                        shotCreate(handnum, true, true, 1, true);
-                    } else {
-                        shotCreate(handnum, true, true, bgunGetShotsToTake(handnum), g_Vars.mplayerisrunning);
-                    }
-
-                    mpstats0f0b0520();
+                if (weaponnum == WEAPON_SHOTGUN) {
+                    shotCreate(handnum, true, true, 1, true);
+                    shotCreate(handnum, true, true, 1, true);
+                    shotCreate(handnum, true, true, 1, true);
+                    shotCreate(handnum, true, true, 1, true);
+                    shotCreate(handnum, true, true, 1, true);
+                    shotCreate(handnum, true, true, 1, true);
+                } else {
+                    shotCreate(handnum, true, true, bgunGetShotsToTake(handnum), g_Vars.mplayerisrunning);
                 }
+
+                mpstats0f0b0520();
                 break;
             case HANDATTACKTYPE_MELEE:
                 chrUncloakTemporarily(g_Vars.currentplayer->prop->chr);
@@ -1725,8 +1724,8 @@ void propFindForUplink(void)
     }
 }
 
-/* VR: a grabbable object the grip could grab now, not the hoverbike. Keep in step with the grab
- * condition at the end of propobjInteract (propobj.c, the bmoveGrabProp branch). */
+/* VR: a grabbable object the grip could grab now (including hovercrates, stretchers, and hoverbikes).
+ * Keep in step with the grab condition at the end of propobjInteract (propobj.c, the bmoveGrabProp branch). */
 static bool propCanGripGrab(struct prop *prop)
 {
     struct defaultobj *obj;
@@ -1737,8 +1736,7 @@ static bool propCanGripGrab(struct prop *prop)
 
     obj = prop->obj;
 
-    return obj->type != OBJTYPE_HOVERBIKE
-        && (obj->flags3 & OBJFLAG3_GRABBABLE)
+    return (obj->flags3 & OBJFLAG3_GRABBABLE)
         && g_Vars.currentplayer->bondmovemode == MOVEMODE_WALK
         && bmoveGetCrouchPos() == CROUCHPOS_STAND
         && g_Vars.currentplayer->crouchoffset == 0
@@ -1774,9 +1772,13 @@ bool currentPlayerInteract(bool eyespy)
                     break;
                 }
 
-                // VR: the A or X use found a grabbable object: the once-per-level grab hint
+                // VR: the A or X use found a grabbable object: the once-per-level hint
                 if (vrHolsterActive() && propCanGripGrab(prop)) {
-                    vrHolsterCrateHint();
+                    if (prop->obj->type == OBJTYPE_HOVERBIKE) {
+                        vrHolsterBikeHint();
+                    } else {
+                        vrHolsterCrateHint();
+                    }
                 }
 
                 // VR disable reload using grip. With holsters this is the A or X use, and B
@@ -2804,6 +2806,7 @@ f32 func0f06438c(struct prop *prop, struct coord *arg1, f32 *arg2, f32 *arg3, f3
         }
     }
 
+    bgunSetHitPosHand(-1);
     return result;
 }
 
@@ -3163,6 +3166,7 @@ bool propIsOfCdType(struct prop *prop, u32 types)
         }
     }
 
+    bgunSetHitPosHand(-1);
     return result;
 }
 
@@ -3602,5 +3606,6 @@ bool propUpdateGeometry(struct prop *prop, u8 **start, u8 **end)
         result = objUpdateGeometry(prop, start, end);
     }
 
+    bgunSetHitPosHand(-1);
     return result;
 }

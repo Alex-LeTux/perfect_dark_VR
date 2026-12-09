@@ -144,7 +144,6 @@ struct mpweapon g_MpWeapons[NUM_MPWEAPONS] = {
 	.crosshairhealth = CROSSHAIR_HEALTH_OFF,\
 	.crosshairedgeboundary = 0.7f, \
 	.crosshairhideunlessaiming = false,     \
-	.hidesightzoom = false,     \
     .usereloads = false, \
 }
 

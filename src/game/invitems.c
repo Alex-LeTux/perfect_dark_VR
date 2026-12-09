@@ -5058,7 +5058,7 @@ struct weapon invitem_tracerbug = {
 	L_GUN_223, // name
 	L_GUN_000, // manufacturer
 	L_GUN_205, // description
-	WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_UNDROPPABLE,
+	WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_00000040 | WEAPONFLAG_UNDROPPABLE,
 };
 
 struct weapon invitem_targetamplifier = {
@@ -5083,7 +5083,7 @@ struct weapon invitem_targetamplifier = {
 	L_GUN_224, // name
 	L_GUN_000, // manufacturer
 	L_GUN_206, // description
-	WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_UNDROPPABLE,
+	WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_00000040 | WEAPONFLAG_UNDROPPABLE,
 };
 
 struct weaponfunc_device invfunc_nightvision_primary = {
@@ -5261,24 +5261,11 @@ struct inventory_ammo invammo_combatboost = {
 	AMMOFLAG_NORESERVE, // flags
 };
 
-#ifndef PLATFORM_N64
-extern struct guncmd invanim_datauplink_equip[];
-extern struct guncmd invanim_datauplink_unequip[];
-#endif
-
-// VR: held, the boost is drawn as the data uplink in the hand (bgun's loader
-// swaps the model, these give it the uplink's raise and lower) so you can see
-// you are holding it; the pause menu still shows the pill
 struct weapon invitem_combatboost = {
 	FILE_PCHRSPEEDPILL, // hi model
 	FILE_PCHRSPEEDPILL, // lo model
-#ifdef PLATFORM_N64
 	NULL, // equip animation
 	NULL, // unequip animation
-#else
-	invanim_datauplink_equip, // equip animation
-	invanim_datauplink_unequip, // unequip animation
-#endif
 	NULL, // pritosec animation
 	NULL, // sectopri animation
 	{ &invfunc_combatboost_boost, &invfunc_combatboost_revert }, // functions
@@ -5298,7 +5285,7 @@ struct weapon invitem_combatboost = {
 	L_GUN_190, // description
 	WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_04000000 | WEAPONFLAG_DETERMINER_S_SOME | WEAPONFLAG_DETERMINER_F_SOME
 #ifndef PLATFORM_N64
-	| WEAPONFLAG_00000040 | WEAPONFLAG_HASHANDS
+	| WEAPONFLAG_00000040
 #endif
 	,
 };
@@ -5824,7 +5811,11 @@ struct weapon invitem_skedarbomb = {
 	L_GUN_221, // name
 	L_GUN_000, // manufacturer
 	L_GUN_203, // description
-	WEAPONFLAG_FIRETOACTIVATE,
+	WEAPONFLAG_FIRETOACTIVATE
+#ifndef PLATFORM_N64
+	| WEAPONFLAG_00000040
+#endif
+	,
 };
 
 struct weapon invitem_explosives = {
@@ -6059,7 +6050,11 @@ struct weapon invitem_suitcase = {
 	L_GUN_067, // name
 	L_GUN_000, // manufacturer
 	L_GUN_000, // description
-	WEAPONFLAG_UNDROPPABLE | WEAPONFLAG_FIRETOACTIVATE,
+	WEAPONFLAG_UNDROPPABLE | WEAPONFLAG_FIRETOACTIVATE
+#ifndef PLATFORM_N64
+	| WEAPONFLAG_00000040
+#endif
+	,
 };
 
 struct weapon invitem_necklace = {

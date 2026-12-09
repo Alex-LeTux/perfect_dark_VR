@@ -74,7 +74,7 @@ static bool vsync_enabled = true;
 static int window_width = -1;
 static int window_height = -1;
 
-const char *VR_Version = "v2.1";
+const char *VR_Version = "v2.2";
 #ifndef VERSION_ROMID
 #define VERSION_ROMID "ntsc-final" 
 #endif
@@ -865,6 +865,21 @@ static void gfx_sdl_swap_buffers_begin(void) {
 
 static void gfx_sdl_swap_buffers_end(void) {
 
+}
+
+extern "C" void gfx_sdl_mirror_idle_tick(void) {
+#ifndef ANDROID
+    gfx_sdl_handle_events();
+    if (mirror_wnd && mirror_ctx) {
+        SDL_GL_MakeCurrent(mirror_wnd, mirror_ctx);
+        glViewport(0, 0, mirror_width, mirror_height);
+        glClearColor(0.05f, 0.05f, 0.05f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        SDL_GL_MakeCurrent(wnd, ctx);
+    }
+    gfx_sdl_swap_buffers_begin();
+    SDL_Delay(16);
+#endif
 }
 
 static double gfx_sdl_get_time(void) {

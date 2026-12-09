@@ -1,6 +1,7 @@
 
 #define VR_INI_PATH "pd-vr.ini"
 extern bool VrManualReloading;
+extern bool VrHolsterSpotShowModel[5];
 extern bool VrlaserDotForALL;
 extern bool inputRumbleSupported(int playernum);
 extern int g_ExtMenuPlayer;
@@ -38,12 +39,22 @@ extern float VrUseSnapTurn;
 extern int VrStickTurn;         // 0: the stick does not turn the player (smooth or snap); the headset still does
 extern bool VrTwoHandAim;       // two-handed weapons aim along the line between both controllers
 extern int VrStickClickToCrouch;
+#define VR_ACTIVATE_GRIP     0
+#define VR_ACTIVATE_A_BUTTON 1
+#define VR_ACTIVATE_B_BUTTON 2
+extern int VrActivateButton;
 extern int VrLeftHandedPref;    // the user's saved left-handed setting
 // The holster layout (vr_holster.c): the slot at each body zone, in the order off-hand hip,
 // gun-hand shoulder, chest, gun-hand hip, off-hand shoulder; slots 0-2 guns 1-3, 3 gadgets,
 // 4 throwables. Relative to the gun hand, so the left-handed setting mirrors it.
 #define HOLSTER_LAYOUT_SPOTS 5
 extern int VrHolsterLayout[HOLSTER_LAYOUT_SPOTS];
+#define HOLSTER_ADJ_MIN (-10.0f)
+#define HOLSTER_ADJ_MAX (10.0f)
+#define HOLSTER_ADJ_STEP (1.0f)
+extern float VrHolsterChestZ;
+extern float VrHolsterShouldersZ;
+extern float VrHolsterHipsY;
 extern int VrLeftHandedMode;    // runtime gun side: follows the pref, holsters flip it per draw
 extern int VrSwapJoysticks;
 extern int VrHideArms;

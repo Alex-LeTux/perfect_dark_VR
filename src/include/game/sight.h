@@ -28,6 +28,7 @@ Gfx *sightDrawSkedar(Gfx *gdl, bool sighton, f32 crossx, f32 crossy);
 Gfx *sightDrawZoom(Gfx *gdl, bool sighton, f32 crossx, f32 crossy);
 Gfx *sightDrawMaian(Gfx *gdl, bool sighton, f32 crossx, f32 crossy);
 Gfx *sightDrawTarget(Gfx *gdl, f32 crossx, f32 crossy);
+Gfx *sightDrawDrugSpyCrosshair(Gfx *gdl, f32 render_dist, u32 colour);
 bool sightHasTargetWhileAiming(s32 sight);
 Gfx *sightDraw(Gfx *gdl, bool sighton, s32 sight);
 

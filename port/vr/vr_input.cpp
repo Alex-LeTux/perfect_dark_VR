@@ -44,6 +44,7 @@ extern "C" int VrTwoHandsGun(int weaponnum);
 extern "C" int vrTwoHandAiming(void); // bondgun.c: the gun is aimed with both hands (the scopes and the zoom)
 extern "C" int vrTwoHandGripHeld(void); // bondgun.c: the free hand grips a two-handed gun as its support hand
 extern "C" int vrGunKickOwnsRecoil(void); // bondgun.c: the gun hand's recoil is its drawn kick (the pumped Shotgun, the revolvers)
+extern "C" float VrMaulerCharge;
 int VrLeftHandedPref = 0;  // the user's saved setting
 int VrLeftHandedMode = 0;  // runtime gun side: equals the pref unless a holster draw flips it
 // VrLeftHandedMode as the last controller_pose saw it: gCtrlPos, gCtrlQuat and vrCtrlPoseGood keep
@@ -1083,7 +1084,8 @@ static WeaponRecoilProfile GetRecoilProfileForWeapon(int wnum)
             // --- MAULER (no YAW, dry and very powerful translation recoil) ---
         case WEAPON_MAULER:
             if(VR_FUNC_SECONDARY){
-                return { 0.020f, 0.000f, -2.20f, 160.0f, 12.0f };
+                float scale = 0.35f + 1.15f * VrMaulerCharge;
+                return { 0.020f * scale, 0.000f, -2.20f * scale, 160.0f, 12.0f };
             }else{
                 return { 0.015f, 0.000f, -1.50f, 85.0f, 28.0f };
             }

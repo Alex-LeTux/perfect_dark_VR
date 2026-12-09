@@ -103,6 +103,9 @@ extern bool vr_begin_frame_and_update_poses();
 static bool g_MainTickHeld = false;
 
 extern void vr_poll_events();
+#ifndef ANDROID
+extern void gfx_sdl_mirror_idle_tick(void);
+#endif
 extern void vr_end_frame_and_submit();
 extern bool vr_apply_pending_scale(void);
 extern bool g_frameStarted;
@@ -647,6 +650,9 @@ void mainTick(void)
             // asked for no rendering): hold the game instead of running it blind. Ticks resume
             // with the next frame.
             if (!vr_begin_frame_and_update_poses()) {
+#ifndef ANDROID
+                gfx_sdl_mirror_idle_tick();
+#endif
                 g_MainTickHeld = true;
                 return;
             }

@@ -30,6 +30,7 @@ extern "C" void vrSettingsSave(void)
     fprintf(f, "WalkSpeed=%.4f\n", VrWalkSpeed);
     fprintf(f, "PauseHub=%d\n", VrPauseHub ? 1 : 0);
     fprintf(f, "StickClickToCrouch=%d\n", VrStickClickToCrouch ? 1 : 0);
+    fprintf(f, "ActivateButton=%d\n", VrActivateButton);
     fprintf(f, "StickTurn=%d\n", VrStickTurn ? 1 : 0);
     fprintf(f, "SnapTurn=%.1f\n", VrUseSnapTurn);
     fprintf(f, "TwoHandedAiming=%d\n", VrTwoHandAim ? 1 : 0);
@@ -45,9 +46,18 @@ extern "C" void vrSettingsSave(void)
     fprintf(f, "; so Elvis is short and Mr Blonde towers. 0 = you are your own height throughout.\n");
     fprintf(f, "MatchCharacterHeight=%d\n", VrMatchCharacterHeight ? 1 : 0);
     fprintf(f, "; What each holster holds (the Holster Layout page): off-hand hip, gun-hand shoulder,\n");
-    fprintf(f, "; chest, gun-hand hip, off-hand shoulder; 0-2 = gun 1-3, 3 = gadgets, 4 = throwables.\n");
+    fprintf(f, "; chest, gun-hand hip, off-hand shoulder; 0 = one-handed 1, 1 = one-handed 2, 2 = two-handed, 3 = gadgets, 4 = throwables.\n");
     fprintf(f, "HolsterLayout=%d,%d,%d,%d,%d\n", VrHolsterLayout[0], VrHolsterLayout[1], VrHolsterLayout[2],
             VrHolsterLayout[3], VrHolsterLayout[4]);
+    fprintf(f, "HolsterShow3DModels=%d,%d,%d,%d,%d\n",
+            VrHolsterSpotShowModel[0] ? 1 : 0,
+            VrHolsterSpotShowModel[1] ? 1 : 0,
+            VrHolsterSpotShowModel[2] ? 1 : 0,
+            VrHolsterSpotShowModel[3] ? 1 : 0,
+            VrHolsterSpotShowModel[4] ? 1 : 0);
+    fprintf(f, "HolsterChestZ=%.1f\n", VrHolsterChestZ);
+    fprintf(f, "HolsterShouldersZ=%.1f\n", VrHolsterShouldersZ);
+    fprintf(f, "HolsterHipsY=%.1f\n", VrHolsterHipsY);
 
     // --- VR hand placement (no menu UI; edit here) --------------------------------------------
     fprintf(f, "\n");
@@ -107,6 +117,14 @@ extern "C" void vrSettingsLoad(void)
 
             if (ok) memcpy(VrHolsterLayout, layout, sizeof(layout));
         }
+        else if (strncmp(line, "HolsterShow3DModels=", 20) == 0) {
+            int show[5];
+            if (sscanf(line + 20, "%d,%d,%d,%d,%d", &show[0], &show[1], &show[2], &show[3], &show[4]) == 5) {
+                for (int i = 0; i < 5; i++) {
+                    VrHolsterSpotShowModel[i] = show[i] != 0;
+                }
+            }
+        }
         // 1. Is it an integer (%d)? A decimal value is not: %d alone takes "0.5000" as 0 and the
         // float branch below never saw it, so every decimal setting (Walk Speed, World Scale, eye
         // height, HUD distance, snap turn, vibration, the grip trims) was dropped on load.
@@ -117,6 +135,10 @@ extern "C" void vrSettingsLoad(void)
             else if (strcmp(key, "MotionThrowing") == 0) VrMotionThrowing = ival != 0;
             else if (strcmp(key, "WeaponRecoil") == 0) VrWeaponRecoil = (ival != 0);
             else if (strcmp(key, "StickClickToCrouch") == 0) VrStickClickToCrouch = (ival != 0);
+            else if (strcmp(key, "ActivateButton") == 0) {
+                if (ival < VR_ACTIVATE_GRIP || ival > VR_ACTIVATE_B_BUTTON) ival = VR_ACTIVATE_B_BUTTON;
+                VrActivateButton = ival;
+            }
             else if (strcmp(key, "PauseHub") == 0) VrPauseHub = (ival != 0);
             else if (strcmp(key, "StickTurn") == 0) VrStickTurn = (ival != 0);
             else if (strcmp(key, "TwoHandedAiming") == 0) VrTwoHandAim = (ival != 0);
@@ -165,6 +187,21 @@ extern "C" void vrSettingsLoad(void)
             }
             else if (strcmp(key, "ArmElbowTuck") == 0) VrArmElbowTuck = fval;
             else if (strcmp(key, "ArmBodyFollow") == 0) VrArmBodyFollow = fval;
+            else if (strcmp(key, "HolsterChestZ") == 0) {
+                if (fval < HOLSTER_ADJ_MIN) fval = HOLSTER_ADJ_MIN;
+                if (fval > HOLSTER_ADJ_MAX) fval = HOLSTER_ADJ_MAX;
+                VrHolsterChestZ = fval;
+            }
+            else if (strcmp(key, "HolsterShouldersZ") == 0) {
+                if (fval < HOLSTER_ADJ_MIN) fval = HOLSTER_ADJ_MIN;
+                if (fval > HOLSTER_ADJ_MAX) fval = HOLSTER_ADJ_MAX;
+                VrHolsterShouldersZ = fval;
+            }
+            else if (strcmp(key, "HolsterHipsY") == 0) {
+                if (fval < HOLSTER_ADJ_MIN) fval = HOLSTER_ADJ_MIN;
+                if (fval > HOLSTER_ADJ_MAX) fval = HOLSTER_ADJ_MAX;
+                VrHolsterHipsY = fval;
+            }
             else if (strcmp(key, "GunOffX") == 0) VrGunOffX = fval;
             else if (strcmp(key, "GunOffY") == 0) VrGunOffY = fval;
             else if (strcmp(key, "GunOffZ") == 0) VrGunOffZ = fval;

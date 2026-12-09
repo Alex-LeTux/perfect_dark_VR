@@ -1707,6 +1707,53 @@ Gfx *sightDrawTarget(Gfx *gdl, f32 crossx, f32 crossy)
     return gdl;
 }
 
+// =============================================================================
+// DRUGSPY 3D CROSSHAIR (sightDrawDrugSpyCrosshair)
+// Draws the 4-bar DrugSpy crosshair in 3D camera space at `render_dist`
+// =============================================================================
+Gfx *sightDrawDrugSpyCrosshair(Gfx *gdl, f32 render_dist, u32 colour)
+{
+    if (render_dist < 100.0f) render_dist = 100.0f;
+    else if (render_dist > 1500.0f) render_dist = 1500.0f;
+
+    Mtxf *viewmtx = camGetWorldToScreenMtxf();
+    struct coord right = { viewmtx->m[0][0], viewmtx->m[1][0], viewmtx->m[2][0] };
+    struct coord up    = { viewmtx->m[0][1], viewmtx->m[1][1], viewmtx->m[2][1] };
+
+    f32 rl = sqrtf(right.x * right.x + right.y * right.y + right.z * right.z);
+    if (rl > 0.0001f) { right.x /= rl; right.y /= rl; right.z /= rl; }
+    f32 ul = sqrtf(up.x * up.x + up.y * up.y + up.z * up.z);
+    if (ul > 0.0001f) { up.x /= ul; up.y /= ul; up.z /= ul; }
+
+    struct coord fwd;
+    fwd.x = up.y * right.z - up.z * right.y;
+    fwd.y = up.z * right.x - up.x * right.z;
+    fwd.z = up.x * right.y - up.y * right.x;
+    f32 fl = sqrtf(fwd.x * fwd.x + fwd.y * fwd.y + fwd.z * fwd.z);
+    if (fl > 0.0001f) { fwd.x /= fl; fwd.y /= fl; fwd.z /= fl; }
+
+    f32 cx = fwd.x * render_dist * 5.0f;
+    f32 cy = fwd.y * render_dist * 5.0f;
+    f32 cz = fwd.z * render_dist * 5.0f;
+
+    f32 final_scale = render_dist * 0.005f * 5.0f;
+    f32 thickness = 0.4f * final_scale;
+    f32 sc = 2.5f * final_scale;
+    f32 p1 = 1.0f * sc;
+    f32 p3 = 3.0f * sc;
+
+    gdl = sightSetup3DRenderState(gdl, 0.2f);
+    gSPClearGeometryMode(gdl++, G_ZBUFFER);
+
+    gdl = sightDrawLineWorld3D(gdl, cx, cy, cz, &right, &up,  p1, 0.0f,  p3, 0.0f, thickness, colour);
+    gdl = sightDrawLineWorld3D(gdl, cx, cy, cz, &right, &up, -p3, 0.0f, -p1, 0.0f, thickness, colour);
+    gdl = sightDrawLineWorld3D(gdl, cx, cy, cz, &right, &up, 0.0f,  p1, 0.0f,  p3, thickness, colour);
+    gdl = sightDrawLineWorld3D(gdl, cx, cy, cz, &right, &up, 0.0f, -p3, 0.0f, -p1, thickness, colour);
+
+    gdl = text0f153628(gdl);
+    return gdl;
+}
+
 
 bool sightHasTargetWhileAiming(s32 sight)
 {
@@ -1757,7 +1804,7 @@ static Gfx *sightDrawLeftHand(Gfx *gdl, s32 L_sight, bool sighton)
                         g_Vars.currentplayerstats->mpindex), crossx, crossy);
                 break;
             case SIGHT_ZOOM:
-                if ((PLAYER_EXTCFG().hidesightzoom) || (PLAYER_EXTCFG().crosshairhideunlessaiming)){
+                if (PLAYER_EXTCFG().crosshairhideunlessaiming) {
                     break;
                 }
                 gdl = sightDrawZoom(gdl, is_aiming && optionsGetSightOnScreen(
@@ -1884,7 +1931,7 @@ Gfx *sightDraw(Gfx *gdl, bool sighton, s32 sight)
                     g_Vars.currentplayerstats->mpindex), crossx, crossy);
             break;
         case SIGHT_ZOOM:
-            if ((PLAYER_EXTCFG().hidesightzoom) || (PLAYER_EXTCFG().crosshairhideunlessaiming)){
+            if (PLAYER_EXTCFG().crosshairhideunlessaiming) {
                 break;
             }
             gdl = sightDrawZoom(gdl, is_aiming && optionsGetSightOnScreen(

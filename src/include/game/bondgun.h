@@ -165,6 +165,7 @@ void bgunTickGameplay(bool triggeron);
 void bgunSetPassiveMode(bool enable);
 void bgunSetAimType(u32 aimtype);
 void bgunSetAimPos(struct coord *coord);
+void bgunSetHitPosHand(s32 handnum);
 void bgunSetHitPos(struct coord *coord);
 void bgun0f0a9494(u32 operation);
 void bgun0f0a94d0(u32 operation, struct coord *pos, struct coord *rot);

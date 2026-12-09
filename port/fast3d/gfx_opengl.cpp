@@ -418,6 +418,12 @@ extern "C" void gfx_opengl_connect_multiview_fbo(GLuint fbo_id, uint32_t width, 
 }
 
 void gfx_opengl_init_multiview() { // VR
+    const char* gl_vendor   = (const char*)glGetString(GL_VENDOR);
+    const char* gl_renderer = (const char*)glGetString(GL_RENDERER);
+    const char* gl_version  = (const char*)glGetString(GL_VERSION);
+    vr_log("GL: vendor='%s' renderer='%s' version='%s'",
+           gl_vendor ? gl_vendor : "?", gl_renderer ? gl_renderer : "?", gl_version ? gl_version : "?");
+
     bool found = false;
     if (gl_es) {
         GLint numExts = 0;
@@ -437,6 +443,7 @@ void gfx_opengl_init_multiview() { // VR
     }
 
     if (!found) {
+        vr_log("GL: ERROR - GL_OVR_multiview / GL_OVR_multiview2 NOT supported!");
         return;
     }
 
@@ -455,6 +462,7 @@ void gfx_opengl_init_multiview() { // VR
     }
 
     use_multiview = true;
+    vr_log("GL: GL_OVR_multiview supported (multiview enabled)");
 }
 
 static void mv_blit_init() {
@@ -844,7 +852,6 @@ bool vr_is_Menu_or_HUD = (abs(mvPos.w - 1.0) == 0.0);
 bool vr_is_Menu_or_crosshair_right = (abs(mvPos.w - 1.0) == 9.0);
 bool vr_is_crosshair_left = (abs(mvPos.w - 1.0) == 7.0);
 bool vr_is_Menu_blur = (abs(mvPos.w - 1.0) == 8.0);
-bool vr_is_HUD_no_parallax = (abs(mvPos.w - 7.0) < 0.1);
 
 vec4 eyeOffset = (gl_ViewID_OVR == 0u) ? uEyeOffsetLeft : uEyeOffsetRight;
 
@@ -854,16 +861,6 @@ vec4 eyeOffset = (gl_ViewID_OVR == 0u) ? uEyeOffsetLeft : uEyeOffsetRight;
 
 if (uIsMenu == 1){
     mvPos.x -= eyeOffset.z * mvPos.w;
-}
-
-// --------------------
-// GAME (uIsMenu == 0): NO-PARALLAX HUD
-// --------------------
-
-else if (uIsMenu == 0 && vr_is_HUD_no_parallax) {
-    mvPos.w = 0.90f;
-    mvPos.x -= eyeOffset.y * mvPos.w;
-    mvPos.y -= eyeOffset.w * mvPos.w;
 }
 
 // --------------------

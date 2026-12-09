@@ -344,7 +344,6 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
         configRegisterUInt(strFmt("Game.Player%d.CrosshairSize", i), &g_PlayerExtCfg[j].crosshairsize, 0, 4);
         configRegisterInt(strFmt("Game.Player%d.CrosshairHealth", i), &g_PlayerExtCfg[j].crosshairhealth, 0, CROSSHAIR_HEALTH_ON_WHITE);
         configRegisterInt(strFmt("Game.Player%d.CrosshairHideUnlessAiming", i), &g_PlayerExtCfg[j].crosshairhideunlessaiming, 0, 1);
-        configRegisterInt(strFmt("Game.Player%d.HideSightZoom", i), &g_PlayerExtCfg[j].hidesightzoom, 0, 1);
         configRegisterInt(strFmt("Game.Player%d.UseKeyReloads", i), &g_PlayerExtCfg[j].usereloads, 0, false);
     }
 }
