@@ -22,6 +22,7 @@
 #include "game/bondhead.h"
 #include "game/playermgr.h"
 #include "game/propobj.h"
+#include "game/vr_worldgrip.h"
 
 #include "game/camera.h"  //VR
 
@@ -252,9 +253,13 @@ static void vr_rotate_vector_by_quaternion_inv(struct coord *v, const XrQuaterni
 
 // Camera position: the body plus wherever your head has leaned to.
 void vr_get_head_pos(struct coord *out) {
-    out->x = g_Vars.currentplayer->prop->pos.x + sVrHeadOffset.x;
+    f32 leanx = 0.0f;
+    f32 leanz = 0.0f;
+
+    vrWorldGripLean(&leanx, &leanz);
+    out->x = g_Vars.currentplayer->prop->pos.x + sVrHeadOffset.x + leanx;
     out->y = g_Vars.currentplayer->prop->pos.y;
-    out->z = g_Vars.currentplayer->prop->pos.z + sVrHeadOffset.z;
+    out->z = g_Vars.currentplayer->prop->pos.z + sVrHeadOffset.z + leanz;
 }
 
 // 0 while the view is following your head, rising to 1 as your real head goes
@@ -306,7 +311,14 @@ static bool vr_head_offset_is_clear(f32 offx, f32 offz) {
     propSetPerimEnabled(g_Vars.currentplayer->prop, true);
 
     for (i = 0; collisions[i].geo != NULL; i++) {
-        if (collisions[i].geo->flags & GEOFLAG_BLOCK_SIGHT) {
+        /* Lift walls are walls without a sight flag. While gripping, those
+         * walls still stop the head. Outside a grip, see-through rails stay
+         * passable, which is what the sight flag is for. */
+        if (vrWorldGripActive()) {
+            if (collisions[i].geo->flags & (GEOFLAG_WALL | GEOFLAG_BLOCK_SHOOT)) {
+                return false;
+            }
+        } else if (collisions[i].geo->flags & GEOFLAG_BLOCK_SIGHT) {
             return false;
         }
     }
@@ -318,7 +330,60 @@ static bool vr_head_offset_is_clear(f32 offx, f32 offz) {
     // crossing itself rather than the landing, and it is the same question --
     // sight -- so invisible barriers stay invisible to it too.
     if (!cdTestLos05(&g_Vars.currentplayer->prop->pos, g_Vars.currentplayer->prop->rooms,
-                     &headPos, rooms, types, GEOFLAG_BLOCK_SIGHT)) {
+                     &headPos, rooms, types,
+                     vrWorldGripActive() ? (GEOFLAG_WALL | GEOFLAG_BLOCK_SHOOT) : GEOFLAG_BLOCK_SIGHT)) {
+        return false;
+    }
+
+    return true;
+}
+
+void vrHeadShownOffset(f32 *x, f32 *z)
+{
+    *x = sVrHeadOffset.x;
+    *z = sVrHeadOffset.z;
+}
+
+bool vrHeadLeanClear(f32 offx, f32 offz)
+{
+    return vr_head_offset_is_clear(offx, offz);
+}
+
+/* Grip lean may enter shot-clear space beside cover. The head itself must not
+ * cross a wall. The path is from the head's current place to the candidate, so
+ * a lean that stays beside cover is not rejected just because the line from the
+ * body clips the cover. Walls count even when they have no shoot flag, which is
+ * how elevator walls are marked. */
+bool vrHeadGripLeanClear(f32 offx, f32 offz)
+{
+    struct collision collisions[21];
+    struct coord from;
+    struct coord headPos;
+    RoomNum rooms[8];
+    s32 types, i;
+    u16 flags = GEOFLAG_WALL | GEOFLAG_BLOCK_SHOOT;
+
+    vr_get_head_pos(&from);
+
+    headPos.x = g_Vars.currentplayer->prop->pos.x + offx;
+    headPos.y = g_Vars.currentplayer->prop->pos.y;
+    headPos.z = g_Vars.currentplayer->prop->pos.z + offz;
+
+    types = g_Vars.bondcollisions ? CDTYPE_ALL : CDTYPE_BG;
+
+    func0f065e74(&from, g_Vars.currentplayer->prop->rooms, &headPos, rooms);
+    bmoveFindEnteredRoomsByPos(g_Vars.currentplayer, &headPos, rooms);
+
+    if (!cdTestLos05(&from, g_Vars.currentplayer->prop->rooms, &headPos, rooms, types, flags)) {
+        return false;
+    }
+
+    collisions[0].geo = NULL;
+    propSetPerimEnabled(g_Vars.currentplayer->prop, false);
+    cdCollectGeoForCylMove(&headPos, 4.0f, rooms, types, flags, true, 4.0f, -4.0f, collisions, 20);
+    propSetPerimEnabled(g_Vars.currentplayer->prop, true);
+
+    for (i = 0; collisions[i].geo != NULL; i++) {
         return false;
     }
 
@@ -1582,6 +1647,19 @@ void bwalkUpdateVertical(void)
     testpos.y = g_Vars.currentplayer->prop->pos.y;
     testpos.z = g_Vars.currentplayer->prop->pos.z;
 
+    /* Measure the floor from the walk height. A grip-lifted eye can sit over a
+     * lower floor, and sampling there drops the player through this one. The
+     * player position itself stays put, so a bad lift cannot push the body
+     * through the floor before the walk places the eye. */
+    {
+        f32 lift = vrWorldGripLift();
+        f32 walkY = testpos.y - lift;
+
+        if (lift != 0.0f && walkY >= g_Vars.currentplayer->vv_ground) {
+            testpos.y = walkY;
+        }
+    }
+
     if (g_Vars.currentplayer->inlift) {
         testpos.y -= g_Vars.currentplayer->crouchheight + g_Vars.currentplayer->crouchoffsetrealsmall;
     }
@@ -2795,9 +2873,7 @@ void bwalkTick(void)
     bwalkUpdateVertical();
 
     vr_player_pos();
-
-
-
+    vrWorldGripTick();
 
 #if VERSION >= VERSION_NTSC_1_0
     {

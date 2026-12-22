@@ -34,6 +34,8 @@ extern "C" void vrSettingsSave(void)
     fprintf(f, "StickTurn=%d\n", VrStickTurn ? 1 : 0);
     fprintf(f, "SnapTurn=%.1f\n", VrUseSnapTurn);
     fprintf(f, "TwoHandedAiming=%d\n", VrTwoHandAim ? 1 : 0);
+    fprintf(f, "PistolTwoHandGrip=%d\n", VrPistolTwoHandGrip ? 1 : 0);
+    fprintf(f, "WorldGrip=%d\n", VrWorldGrip ? 1 : 0);
     fprintf(f, "LeftHandedMode=%d\n", VrLeftHandedPref ? 1 : 0);
     fprintf(f, "SwapJoysticks=%d\n", VrSwapJoysticks ? 1 : 0);
     fprintf(f, "HideArms=%d\n", VrHideArms ? 1 : 0);
@@ -117,6 +119,17 @@ extern "C" void vrSettingsLoad(void)
 
             if (ok) memcpy(VrHolsterLayout, layout, sizeof(layout));
         }
+        // Snap turn is stored as SnapTurn=45.0. A value with no decimal point used to
+        // match the integer branch below, which has no SnapTurn key, and the float
+        // branch never ran. Accept either form, and the older UseSnapTurn key.
+        else if (strncmp(line, "SnapTurn=", 9) == 0 || strncmp(line, "UseSnapTurn=", 12) == 0) {
+            const char *raw = strchr(line, '=');
+            if (raw != NULL && sscanf(raw + 1, "%f", &fval) == 1) {
+                if (fval < 0.0f) fval = 0.0f;
+                if (fval > 90.0f) fval = 90.0f;
+                VrUseSnapTurn = fval;
+            }
+        }
         else if (strncmp(line, "HolsterShow3DModels=", 20) == 0) {
             int show[5];
             if (sscanf(line + 20, "%d,%d,%d,%d,%d", &show[0], &show[1], &show[2], &show[3], &show[4]) == 5) {
@@ -142,6 +155,8 @@ extern "C" void vrSettingsLoad(void)
             else if (strcmp(key, "PauseHub") == 0) VrPauseHub = (ival != 0);
             else if (strcmp(key, "StickTurn") == 0) VrStickTurn = (ival != 0);
             else if (strcmp(key, "TwoHandedAiming") == 0) VrTwoHandAim = (ival != 0);
+            else if (strcmp(key, "PistolTwoHandGrip") == 0) VrPistolTwoHandGrip = (ival != 0);
+            else if (strcmp(key, "WorldGrip") == 0) VrWorldGrip = (ival != 0);
             else if (strcmp(key, "LeftHandedMode") == 0) VrLeftHandedMode = VrLeftHandedPref = (ival != 0);
             else if (strcmp(key, "SwapJoysticks") == 0) VrSwapJoysticks = (ival != 0);
             else if (strcmp(key, "HideArms") == 0) VrHideArms = (ival != 0);

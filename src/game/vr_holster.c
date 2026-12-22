@@ -2020,6 +2020,15 @@ bool vrHolsterOnMenuPickHand(s32 weaponnum)
 	return true;
 }
 
+bool vrHolsterCtrlInZone(s32 ctrl)
+{
+	if (!vrHolsterActive() || ctrl < 0 || ctrl > 1) {
+		return false;
+	}
+
+	return vrHolsterZone(gCtrlPos[ctrl], NULL) != VRH_ZONE_NONE;
+}
+
 s32 vrHolsterGrabEdge(void)
 {
 	s32 edge = 0;
