@@ -2801,6 +2801,35 @@ static f32 vrReloadRackDist(struct vrreloaddef *def, struct vrrpartsview *v, f32
 	return sqrtf(sum);
 }
 
+/* One-handed guns: the rack zone used to reach a full rackrad below the slide, down onto
+ * the grip, so a support grip that was not low enough cocked the gun. The lower grip is
+ * reserved for the support hand: a grab more than 1.5 cm below the rack box is not a rack.
+ * A grab on the slide, including just under it, still racks. Rifles and the shotgun keep
+ * the full zone. The zone alone separates the two, so no per-weapon orientation test. */
+#define VRR_ONEHAND_RACK_BELOW_CM 1.5f
+
+static bool vrReloadRackBelowSupport(struct vrreloaddef *def, struct vrrpartsview *v, f32 *p)
+{
+	f32 d[3];
+	f32 y;
+
+	if (def == NULL || v == NULL || p == NULL || !weaponHasFlag(def->weaponnum, WEAPONFLAG_ONEHANDED)) {
+		return false;
+	}
+
+	d[0] = p[0] - v->rackorigin[0];
+	d[1] = p[1] - v->rackorigin[1];
+	d[2] = p[2] - v->rackorigin[2];
+	y = d[0] * v->racky[0] + d[1] * v->racky[1] + d[2] * v->racky[2];
+
+	return y < def->rackmin[1] - VRR_ONEHAND_RACK_BELOW_CM;
+}
+
+static bool vrReloadGrabInRack(struct vrreloaddef *def, struct vrrpartsview *v, f32 *p)
+{
+	return vrReloadRackDist(def, v, p) <= def->rackrad && !vrReloadRackBelowSupport(def, v, p);
+}
+
 static void vrReloadBuildInput(s32 h, struct hand *hand, struct vrreloaddef *def,
 		s32 ammoindex, s32 ammotype, struct vrrinput *in, f32 *along)
 {
@@ -2884,7 +2913,7 @@ static void vrReloadBuildInput(s32 h, struct hand *hand, struct vrreloaddef *def
 	}
 
 	in->inclip = sGuided[h];
-	in->inrack = offfree && hasfresh && fresh.hasrack && vrReloadRackDist(def, &fresh, grab) <= def->rackrad;
+	in->inrack = offfree && hasfresh && fresh.hasrack && vrReloadGrabInRack(def, &fresh, grab);
 	in->atshoulder = offfree && vrReloadAtShoulder(off);
 
 	/* A gun pumped after each shot (the Shotgun): its rack is the forend, where the support hand holds
@@ -4863,7 +4892,7 @@ bool vrReloadFreeHandInRack(void)
 
 	vrReloadHandGrab(grab);
 
-	return vrReloadRackDist(def, &v, grab) <= def->rackrad;
+	return vrReloadGrabInRack(def, &v, grab);
 }
 
 bool vrReloadFreeHandBusy(s32 handnum)

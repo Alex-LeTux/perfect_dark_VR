@@ -23,6 +23,7 @@
 #include "game/vr_holster.h"
 #include "game/vr_reload.h"
 #include "game/vr_reload_data.h"
+#include "game/vr_worldgrip.h"
 #include "game/gunfx.h"
 #include "game/game_0b0fd0.h"
 #include "game/modeldef.h"
@@ -258,6 +259,8 @@ bool VrlaserDotForALL = false;
 // VR manual reload: also turns on the body holsters (draw from the left hip or over the right
 // shoulder). The two work together or not at all.
 bool VrManualReloading = true;
+bool VrPistolTwoHandGrip = true;
+bool VrWorldGrip = true;
 
 // ===== VR gun / hand placement ==============================================================
 // The geometry here was established by measurement rather than guesswork and is now baked in.
@@ -484,6 +487,36 @@ s32 g_BgunGeMuzzleFlashes = false;
 
 // VR--------------------------
 
+// Pistols keep a one-handed idle pose (gunviscmds hide MODELPART_HAND_LEFT), but the
+// off hand can brace them the same way a rifle is braced: grip stays on the gun until
+// the off-hand grip is released. Dual wield is excluded at the grip latch, because the
+// off hand is then holding the other pistol.
+static bool vrPistolSupportGun(s32 weaponnum)
+{
+    if (!VrPistolTwoHandGrip) {
+        return false;
+    }
+
+    switch (weaponnum) {
+        case WEAPON_FALCON2:
+        case WEAPON_FALCON2_SILENCER:
+        case WEAPON_FALCON2_SCOPE:
+        case WEAPON_MAGSEC4:
+        case WEAPON_MAULER:
+        case WEAPON_PHOENIX:
+        case WEAPON_DY357MAGNUM:
+        case WEAPON_DY357LX:
+        case WEAPON_CMP150:
+        case WEAPON_CYCLONE:
+        case WEAPON_TRANQUILIZER:
+        case WEAPON_PP9I:
+        case WEAPON_CC13:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool VrTwoHandsGun(s32 weaponnum) {
     switch (weaponnum) {
         case WEAPON_CALLISTO:
@@ -502,7 +535,7 @@ bool VrTwoHandsGun(s32 weaponnum) {
         case WEAPON_LAPTOPGUN:
             return true;
         default:
-            return false;
+            return vrPistolSupportGun(weaponnum);
     }
 }
 
@@ -523,7 +556,9 @@ static bool vrTwoHandAimGun(s32 weaponnum)
         case WEAPON_SLAYER:
             return false;
         default:
-            return VrTwoHandsGun(weaponnum);
+            // Pistol hands sit almost on the same grip, so the hand line is noise.
+            // They keep the two-handed pose and aim from the trigger wrist, as the Slayer does.
+            return VrTwoHandsGun(weaponnum) && !vrPistolSupportGun(weaponnum);
     }
 }
 
@@ -1203,6 +1238,309 @@ void vr_wrist_rot(struct modeldef *modeldef, Mtxf *matrices, float primarySide) 
     vr_arm_solve(matrices, 17, 18, -side, 1.0f);
 }
 
+// Support grip on a one-handed gun. The gun model's left hand is left hidden.
+// The off hand is the same closed fist an unarmed grip already draws, placed from
+// the primary hand rather than from each gun's body: 3 inches behind the primary
+// wrist, 3 inches to the gun's right, and 1 inch down, turned 30 degrees toward
+// the off-hand side. Every one-handed gun uses that same placement. Fingers stay
+// on the fist pose and are not curled or mirrored one by one.
+#define VR_PISTOL_SUPPORT_FORWARD_CM -7.62f
+#define VR_PISTOL_SUPPORT_RIGHT_CM   7.62f
+#define VR_PISTOL_SUPPORT_DOWN_CM    2.54f
+#define VR_PISTOL_SUPPORT_YAW_DEG   30.0f
+
+static bool sVrPistolSupportActive = false;
+static bool sVrPistolOffBaseValid = false;
+static f32 sVrPistolPrimaryWrist[3];
+static f32 sVrPistolForward[3];
+static f32 sVrPistolRight[3];
+static f32 sVrPistolDown[3];
+static Mtxf sVrPistolGunRoot;
+static Mtxf sVrPistolOffBase;
+static f32 sVrPistolSupportYaw;
+static bool sVrPistolSupportYawValid;
+static f32 sVrPistolSupportTarget[3];
+static bool sVrPistolSupportTargetValid;
+
+static void vrPistolClearSupportFist(void)
+{
+	sVrPistolSupportActive = false;
+}
+
+// matrices are the gun's drawn bones, still in float form. The primary wrist is
+// bone 2. Shot direction and the two-hand aim both take the barrel as -row 2 of
+// the gun matrix, so the drawn gun's forward is -row 2 of this root. The gun's
+// right is +row 0: a +90 degree yaw about the gun's up axis is the gun's left,
+// which is -row 0. Down is -row 1. These are the drawn root's own rows, in the
+// same space as the wrist, so a forward offset moves along the visible barrel
+// and a right offset moves across it.
+static void vrPistolNoteSupportHand(Mtxf *matrices)
+{
+	f32 len;
+	f32 along;
+	s32 i;
+
+	sVrPistolSupportActive = false;
+
+	if (matrices == NULL) {
+		return;
+	}
+
+	sVrPistolGunRoot = matrices[0];
+
+	for (i = 0; i < 3; i++) {
+		sVrPistolPrimaryWrist[i] = matrices[2].m[3][i];
+		sVrPistolForward[i] = -matrices[0].m[2][i];
+		sVrPistolRight[i] = matrices[0].m[0][i];
+		sVrPistolDown[i] = -matrices[0].m[1][i];
+	}
+
+	len = sqrtf(sVrPistolForward[0] * sVrPistolForward[0]
+			+ sVrPistolForward[1] * sVrPistolForward[1]
+			+ sVrPistolForward[2] * sVrPistolForward[2]);
+
+	if (len < 1e-6f) {
+		return;
+	}
+
+	for (i = 0; i < 3; i++) {
+		sVrPistolForward[i] /= len;
+	}
+
+	along = sVrPistolRight[0] * sVrPistolForward[0]
+			+ sVrPistolRight[1] * sVrPistolForward[1]
+			+ sVrPistolRight[2] * sVrPistolForward[2];
+
+	for (i = 0; i < 3; i++) {
+		sVrPistolRight[i] -= along * sVrPistolForward[i];
+	}
+
+	len = sqrtf(sVrPistolRight[0] * sVrPistolRight[0]
+			+ sVrPistolRight[1] * sVrPistolRight[1]
+			+ sVrPistolRight[2] * sVrPistolRight[2]);
+
+	if (len < 1e-6f) {
+		return;
+	}
+
+	for (i = 0; i < 3; i++) {
+		sVrPistolRight[i] /= len;
+	}
+
+	along = sVrPistolDown[0] * sVrPistolForward[0]
+			+ sVrPistolDown[1] * sVrPistolForward[1]
+			+ sVrPistolDown[2] * sVrPistolForward[2];
+
+	{
+		f32 across = sVrPistolDown[0] * sVrPistolRight[0]
+				+ sVrPistolDown[1] * sVrPistolRight[1]
+				+ sVrPistolDown[2] * sVrPistolRight[2];
+
+		for (i = 0; i < 3; i++) {
+			sVrPistolDown[i] -= along * sVrPistolForward[i] + across * sVrPistolRight[i];
+		}
+	}
+
+	len = sqrtf(sVrPistolDown[0] * sVrPistolDown[0]
+			+ sVrPistolDown[1] * sVrPistolDown[1]
+			+ sVrPistolDown[2] * sVrPistolDown[2]);
+
+	if (len < 1e-6f) {
+		return;
+	}
+
+	for (i = 0; i < 3; i++) {
+		sVrPistolDown[i] /= len;
+	}
+
+	sVrPistolSupportActive = true;
+}
+
+// The free off-hand frame, before the fist roll and the model scale. The support
+// fist uses its position only, to tell which side the off hand is on.
+static void vrPistolNoteOffBase(const Mtxf *base)
+{
+	sVrPistolOffBase = *base;
+	sVrPistolOffBaseValid = true;
+}
+
+// The primary hand's frame in the fists' space: gun-root orientation, with the
+// model scale and bg_scale taken back out, and the left-handed mirror undone.
+// vrFistRoot then rolls, mirrors and scales it the same way as an unarmed fist.
+static bool vrPistolPrimaryFistBase(const f32 *primary, f32 bg, Mtxf *out)
+{
+	f32 scale = 0.1f * bg;
+	s32 r;
+	s32 c;
+
+	if (scale < 1e-6f) {
+		return false;
+	}
+
+	mtx4LoadIdentity(out);
+
+	for (r = 0; r < 3; r++) {
+		f32 len = sqrtf(sVrPistolGunRoot.m[r][0] * sVrPistolGunRoot.m[r][0]
+				+ sVrPistolGunRoot.m[r][1] * sVrPistolGunRoot.m[r][1]
+				+ sVrPistolGunRoot.m[r][2] * sVrPistolGunRoot.m[r][2]);
+
+		if (len < 1e-6f) {
+			return false;
+		}
+
+		for (c = 0; c < 3; c++) {
+			out->m[r][c] = sVrPistolGunRoot.m[r][c] / len;
+		}
+	}
+
+	if (VrLeftHandedMode) {
+		mtx00015e24(-1, out);
+	}
+
+	out->m[3][0] = primary[0];
+	out->m[3][1] = primary[1];
+	out->m[3][2] = primary[2];
+	return true;
+}
+
+static void vrPistolYawOffBase(const Mtxf *src, f32 degrees, Mtxf *dst)
+{
+	f32 rad = degrees * (f32) (M_PI / 180.0);
+	f32 c = cosf(rad);
+	f32 s = sinf(rad);
+	s32 i;
+
+	*dst = *src;
+
+	for (i = 0; i < 3; i++) {
+		f32 x = src->m[0][i];
+		f32 z = src->m[2][i];
+
+		dst->m[0][i] = x * c + z * s;
+		dst->m[2][i] = z * c - x * s;
+	}
+}
+
+static void vrPistolPoseClosedFist(struct modelrenderdata *renderdata, Mtxf *fm, const Mtxf *root)
+{
+	mtx4Copy((Mtxf *) root, fm);
+	renderdata->unk00 = (Mtxf *) root;
+	renderdata->unk10 = fm;
+	g_VrFistModel.matrices = fm;
+	modelUpdateRelations(&g_VrFistModel);
+	modelSetMatricesWithAnim(renderdata, &g_VrFistModel);
+}
+
+static void vrPistolShiftFistWrist(Mtxf *fm, s32 count, const f32 *target)
+{
+	f32 dx = target[0] - fm[2].m[3][0];
+	f32 dy = target[1] - fm[2].m[3][1];
+	f32 dz = target[2] - fm[2].m[3][2];
+	s32 i;
+
+	for (i = 0; i < count; i++) {
+		fm[i].m[3][0] += dx;
+		fm[i].m[3][1] += dy;
+		fm[i].m[3][2] += dz;
+	}
+}
+
+static f32 vrPistolFistOutDot(const Mtxf *fm, const f32 *outward)
+{
+	return (fm[1].m[3][0] - fm[2].m[3][0]) * outward[0]
+		+ (fm[1].m[3][1] - fm[2].m[3][1]) * outward[1]
+		+ (fm[1].m[3][2] - fm[2].m[3][2]) * outward[2];
+}
+
+// Build the closed support fist. Gun matrices carry bg_scale and the fists do not,
+// so the primary wrist is brought into the fists' space first. Both 30 degree
+// turns are posed, and the one whose forearm leaves further toward the off hand
+// is kept. Returns false when this frame has no support fist to draw.
+static bool vrPistolBuildSupportFist(struct modelrenderdata *renderdata, Mtxf *fm, s32 fnm, Mtxf *root)
+{
+	Mtxf base;
+	Mtxf primaryBase;
+	f32 target[3];
+	f32 outward[3];
+	f32 primary[3];
+	f32 bg;
+	f32 outlen;
+	f32 dotpos;
+	f32 dotneg;
+	f32 yaw;
+	s32 i;
+
+	if (!sVrPistolSupportActive || !sVrPistolOffBaseValid || renderdata == NULL
+			|| fm == NULL || root == NULL || fnm < 3) {
+		return false;
+	}
+
+	bg = bgGetScaleBg2Gfx();
+
+	if (bg < 0.0001f) {
+		bg = 1.0f;
+	}
+
+	for (i = 0; i < 3; i++) {
+		primary[i] = sVrPistolPrimaryWrist[i] / bg;
+		target[i] = primary[i]
+				+ sVrPistolForward[i] * VR_PISTOL_SUPPORT_FORWARD_CM
+				+ sVrPistolRight[i] * VR_PISTOL_SUPPORT_RIGHT_CM
+				+ sVrPistolDown[i] * VR_PISTOL_SUPPORT_DOWN_CM;
+		outward[i] = sVrPistolOffBase.m[3][i] - primary[i];
+	}
+
+	outlen = sqrtf(outward[0] * outward[0] + outward[1] * outward[1] + outward[2] * outward[2]);
+
+	if (outlen > 1e-4f) {
+		outward[0] /= outlen;
+		outward[1] /= outlen;
+		outward[2] /= outlen;
+	} else {
+		outward[0] = 1.0f;
+		outward[1] = 0.0f;
+		outward[2] = 0.0f;
+	}
+
+	if (!vrPistolPrimaryFistBase(primary, bg, &primaryBase)) {
+		return false;
+	}
+
+	for (i = 0; i < 3; i++) {
+		sVrPistolSupportTarget[i] = target[i];
+	}
+	sVrPistolSupportTargetValid = true;
+
+	modelSetAnimation(&g_VrFistModel, 1002, false, 29.0f, 0.0f, 0.0f);
+
+	vrPistolYawOffBase(&primaryBase, VR_PISTOL_SUPPORT_YAW_DEG, &base);
+	vrFistRoot(&base, 1.0f, root);
+	vrPistolPoseClosedFist(renderdata, fm, root);
+	vrPistolShiftFistWrist(fm, fnm, target);
+	dotpos = vrPistolFistOutDot(fm, outward);
+
+	vrPistolYawOffBase(&primaryBase, -VR_PISTOL_SUPPORT_YAW_DEG, &base);
+	vrFistRoot(&base, 1.0f, root);
+	vrPistolPoseClosedFist(renderdata, fm, root);
+	vrPistolShiftFistWrist(fm, fnm, target);
+	dotneg = vrPistolFistOutDot(fm, outward);
+
+	/* Keep the side chosen when the support grip started. A later hand move
+	 * must not flip the fist off the grip. */
+	if (!sVrPistolSupportYawValid) {
+		sVrPistolSupportYaw = (dotpos > dotneg) ? VR_PISTOL_SUPPORT_YAW_DEG : -VR_PISTOL_SUPPORT_YAW_DEG;
+		sVrPistolSupportYawValid = true;
+	}
+
+	yaw = sVrPistolSupportYaw;
+	vrPistolYawOffBase(&primaryBase, yaw, &base);
+	vrFistRoot(&base, 1.0f, root);
+	vrPistolPoseClosedFist(renderdata, fm, root);
+	vrPistolShiftFistWrist(fm, fnm, target);
+
+	return true;
+}
+
 // Manual reload: the copy model's left arm, holding a clip, placed as the free fists' arm
 // (vrReloadPlaceHeldArm), is solved as the fists' arm: the fists' visible arm is their matrix 1,
 // on the off-hand's side (VR_FIST_SIDE); vr_wrist_rot's 17 on the copy model would be the other
@@ -1246,7 +1584,8 @@ bool vrTwoHandAiming(void)
         return false;
     }
 
-    if (!VrTwoHandGrip || !VrTwoHandsGun(bgunGetWeaponNum(HAND_RIGHT))) {
+    if (!VrTwoHandGrip || !VrTwoHandsGun(bgunGetWeaponNum(HAND_RIGHT))
+            || vrPistolSupportGun(bgunGetWeaponNum(HAND_RIGHT))) {
         return false;
     }
 
@@ -1263,9 +1602,58 @@ bool vrTwoHandGripHeld(void)
     return VrTwoHandGrip;
 }
 
+/* The off hand is near the gun within 18 cm of the gun-hand controller. That is
+ * half the old 32 cm span, and it covers a hand brought to the grip. A rifle or
+ * shotgun brace sits farther forward, so those guns also count a hand within
+ * 18 cm of a point 22 cm ahead of the gun hand along the barrel. */
+#define VR_OFFHAND_NEAR_GUN_CM 18.0f
+#define VR_OFFHAND_FOREND_CM   22.0f
+
+static bool vrOffHandWithin(f32 x, f32 y, f32 z)
+{
+    f32 dx = gCtrlPos[0][0] - x;
+    f32 dy = gCtrlPos[0][1] - y;
+    f32 dz = gCtrlPos[0][2] - z;
+
+    return dx * dx + dy * dy + dz * dz <= VR_OFFHAND_NEAR_GUN_CM * VR_OFFHAND_NEAR_GUN_CM;
+}
+
+bool vrOffHandNearGun(void)
+{
+    struct hand *gunhand = &g_Vars.currentplayer->hands[HAND_RIGHT];
+    s32 weaponnum = g_Vars.currentplayer->gunctrl.weaponnum;
+    f32 fx, fy, fz, len;
+
+    if (vrOffHandWithin(gCtrlPos[1][0], gCtrlPos[1][1], gCtrlPos[1][2])) {
+        return true;
+    }
+
+    if (!VrTwoHandsGun(weaponnum) || vrPistolSupportGun(weaponnum) || !gunhand->useposrot) {
+        return false;
+    }
+
+    fx = -gunhand->posrotmtx.m[2][0];
+    fy = -gunhand->posrotmtx.m[2][1];
+    fz = -gunhand->posrotmtx.m[2][2];
+    len = sqrtf(fx * fx + fy * fy + fz * fz);
+
+    if (len < 1e-4f) {
+        return false;
+    }
+
+    fx /= len;
+    fy /= len;
+    fz /= len;
+
+    return vrOffHandWithin(gCtrlPos[1][0] + fx * VR_OFFHAND_FOREND_CM,
+            gCtrlPos[1][1] + fy * VR_OFFHAND_FOREND_CM,
+            gCtrlPos[1][2] + fz * VR_OFFHAND_FOREND_CM);
+}
+
 // A new level or life: a reload grip latched before it (VrTwoHandReloadGrip) does not carry over
 void bgunTwoHandReset(void)
 {
+    VrTwoHandGrip = false;
     VrTwoHandReloadGrip = false;
 }
 
@@ -10946,7 +11334,38 @@ static void vrLaptopIdlePoseFix(struct hand *hand, s32 weaponnum, bool cached, M
     }
 }
 
+static bool vrOffHandHasNoGun(void);
+
+static bool sVrLeftGripLocked;
+
+static void vrWorldGripLockDrawnHand(s32 handnum, struct hand *hand)
+{
+	s32 ctrl = (handnum == HAND_RIGHT) ? 1 : 0;
+	f32 locked[3];
+
+	if (hand == NULL || !vrWorldGripLockedCtrlPos(ctrl, locked)) {
+		return;
+	}
+
+	hand->posrotmtx.m[3][0] += locked[0] - gCtrlPos[ctrl][0];
+	hand->posrotmtx.m[3][1] += locked[1] - gCtrlPos[ctrl][1];
+	hand->posrotmtx.m[3][2] += locked[2] - gCtrlPos[ctrl][2];
+
+	if (handnum == HAND_LEFT) {
+		sVrLeftGripLocked = true;
+	}
+}
+
 void bgun0f0a5550(s32 handnum) {
+    if (handnum == HAND_RIGHT) {
+        vrPistolClearSupportFist();
+        sVrLeftGripLocked = false;
+    }
+
+    if (handnum != HAND_LEFT || !sVrLeftGripLocked) {
+        vrWorldGripLockDrawnHand(handnum, &g_Vars.currentplayer->hands[handnum]);
+    }
+
     u8 *mtxallocation;
     Mtxf sp2c4;
     Mtxf sp284;
@@ -11552,7 +11971,8 @@ void bgun0f0a5550(s32 handnum) {
                 vrSwitchGun = false;
             }
 
-            if (VrTwoHandsGun(g_Vars.currentplayer->gunctrl.weaponnum)) {
+            if (handnum == HAND_RIGHT && VrTwoHandsGun(g_Vars.currentplayer->gunctrl.weaponnum)
+                    && vrOffHandHasNoGun()) {
                 bool vrFreeGrip = get_button_state(0, "grip");
 
                 // Manual reload: the free hand's grip also takes and holds a clip (the AR34 and the K7
@@ -11579,7 +11999,46 @@ void bgun0f0a5550(s32 handnum) {
                     VrTwoHandReloadGrip = false;
                 }
 
-                VrTwoHandGrip = vrFreeGrip && !VrTwoHandReloadGrip;
+                /* Secondary weapon grip wins only while the off hand is near the
+                 * gun. A grip that started away from the gun stays off the gun
+                 * until it is let go, so a world grip is not taken over. Cocking
+                 * during a reload has already cleared this grip above. */
+                if (!vrFreeGrip) {
+                    VrTwoHandGrip = false;
+                    sVrPistolSupportYawValid = false;
+                } else if (!VrTwoHandReloadGrip && !vrWorldGripActive()
+                        && (VrTwoHandGrip || vrOffHandNearGun())) {
+                    VrTwoHandGrip = true;
+                } else if (!VrTwoHandGrip) {
+                    VrTwoHandGrip = false;
+                } else if (vrWorldGripActive() || VrTwoHandReloadGrip) {
+                    VrTwoHandGrip = false;
+                }
+
+                // Pistol idle scripts hide the left hand. bgunSetPartVisible sends
+                // MODELPART_HAND_LEFT to the hands model only, so the gun model's own
+                // left-hand toggle is set here as well. The support grip draws the
+                // closed fist instead of this hand. A reload still shows it, because
+                // the reload animation moves that hand.
+                if (vrPistolSupportGun(weaponnum)) {
+                    static bool vrPistolLeftShown = false;
+                    bool showLeft = hand->state == HANDSTATE_RELOAD;
+
+                    if (showLeft || vrPistolLeftShown) {
+                        struct modelnode *left = modelGetPart(modeldef, MODELPART_HAND_LEFT);
+
+                        bgunSetPartVisible(MODELPART_HAND_LEFT, showLeft, hand, modeldef);
+
+                        if (left != NULL && (left->type & 0xff) == MODELNODETYPE_TOGGLE) {
+                            hand->unk0a6c[left->rodata->toggle.rwdataindex] = showLeft;
+                        }
+
+                        vrPistolLeftShown = showLeft;
+                    }
+                }
+            } else if (handnum == HAND_RIGHT) {
+                VrTwoHandGrip = false;
+                VrTwoHandReloadGrip = false;
             }
 
             if (weaponnum == WEAPON_REMOTEMINE || weaponnum == WEAPON_LASER) {
@@ -11591,11 +12050,26 @@ void bgun0f0a5550(s32 handnum) {
                 for (s32 i = 0; i < s_gunMovableCount; i++) s_vrPartHidden[i] = false;
                 vrHideGunParts(hand->gunmodel.matrices, handnum);
             } else {
-                if (hand->state != HANDSTATE_RELOAD && VrTwoHandsGun(weaponnum)) {
+                // The two-hand idle path hides matrices 17-32, the left hand on a rifle.
+                // A pistol uses that path only while the support grip is held. Running it
+                // on the ordinary one-hand pistol leaves the fists and drops the gun.
+                if (hand->state != HANDSTATE_RELOAD && VrTwoHandsGun(weaponnum)
+                        && !(vrPistolSupportGun(weaponnum) && !VrTwoHandGrip)) {
                     vrHideOnly(LeftHandMtx);
                     vrHideGunParts(hand->gunmodel.matrices, handnum);
                 }
                 vrBuildMtxPartsList(hand, player->gunctrl.gunmodeldef, false);
+            }
+
+            // Support grip on a pistol: record the primary wrist. The closed fist is
+            // drawn from that later in the frame. Rifles and shotguns keep the
+            // animation's own support hand. A reload keeps its animation.
+            if (handnum == HAND_RIGHT && VrTwoHandGrip && vrPistolSupportGun(weaponnum)
+                    && hand->state != HANDSTATE_RELOAD
+                    && vrModelHasHands(modeldef)) {
+                vrPistolNoteSupportHand(hand->gunmodel.matrices);
+                vrHideOnly(LeftHandMtx);
+                vrHideGunParts(hand->gunmodel.matrices, handnum);
             }
 
             // Only for a gun model with hands (vrModelHasHands, as vr_wrist_rot): the handless classic
@@ -15475,6 +15949,7 @@ void bgunRender(Gfx * *gdlptr)
 
             lhand->useposrot = false;
             vr_gun_pos_rot(HAND_LEFT, lhand); // TEST
+            vrWorldGripLockDrawnHand(HAND_LEFT, lhand);
 
             // Right-hand based transition animation ---
             f32 pitchAngle = 0.0f;
@@ -15636,13 +16111,15 @@ void bgunRender(Gfx * *gdlptr)
                 // grab pose", so binding the clench there would fight it.
                 {
                     f32 want = (VrFistClench
-                                && !VrTwoHandsGun(g_Vars.currentplayer->gunctrl.weaponnum)
-                                && get_button_state(0, "grip")) ? 1.0f : 0.0f;
+                                && get_button_state(0, "grip")
+                                && (!VrTwoHandsGun(g_Vars.currentplayer->gunctrl.weaponnum)
+                                    || vrWorldGripHandHeld(0))) ? 1.0f : 0.0f;
                     VrFistClenchAmt += (want - VrFistClenchAmt) * 0.35f;
                 }
 
                 // The drawn root, and the open hand's root: the manual reload pins the clip hand to
                 // where the open fists' hand bone sits, whatever the clench drawn now
+                vrPistolNoteOffBase(&fist);
                 vrFistRoot(&fist, VrFistClenchAmt, &g_VrFistSp2c4);
                 vrFistRoot(&fist, 0.0f, &g_VrFistOpenSp2c4);
                 g_VrFistReady = true;
@@ -15917,18 +16394,23 @@ void bgunRender(Gfx * *gdlptr)
             // Render the real unarmed fists model for the free off-hand, from its own matrix
             // buffer and the clean g_VrFistSp2c4 pose. i == HAND_RIGHT because this whole VR
             // off-hand section sits inside the for(i = 0; i < 2) loop and would otherwise draw twice.
-            if (i == HAND_RIGHT && g_VrFistReady && vrOffHandIsFree(player)
+            if (i == HAND_RIGHT && g_VrFistReady
+                && (vrOffHandIsFree(player) || sVrPistolSupportActive)
                 && vrFistEnsureLoaded()) {
                 s32 fnm = g_VrFistModeldef->nummatrices;
                 Mtxf *fm = (Mtxf *)gfxAllocate(fnm * sizeof(Mtxf));
+                Mtxf supportRoot;
+                bool supportFist = sVrPistolSupportActive
+                    && vrPistolBuildSupportFist(&renderdata, fm, fnm, &supportRoot);
 
-                if (fm) {
+                if (fm && (supportFist || !sVrPistolSupportActive)) {
                     // Manual reload: the OPEN hand's hand bone for vrReloadNoteFistWrist, from a pass
                     // of its own with the rest pose and the open roll, so the clench drawn now never
                     // moves the capture (a pair's free hand shows the fists still clenched from
                     // gripping its parked gun). Only the root and the pose place the hand bone:
                     // vr_wrist_rot moves the forearm alone, so this pass needs nothing else.
-                    if (VrManualReloading && fnm <= VR_FIST_OPEN_MAX_MTX) {
+                    // The support fist is already closed and placed, so it skips this pass.
+                    if (!supportFist && VrManualReloading && fnm <= VR_FIST_OPEN_MAX_MTX) {
                         Mtxf *om = g_VrFistOpenMtx;
 
                         {
@@ -15966,6 +16448,7 @@ void bgunRender(Gfx * *gdlptr)
                         }
                     }
 
+                    if (!supportFist) {
                     mtx4Copy(&g_VrFistSp2c4, fm);   // seed matrices[0] with the root, as the gun path does
 
                     // NOTE: modelSetMatrices ADVANCES renderdata.unk10, so it must be re-pointed here
@@ -15993,6 +16476,7 @@ void bgunRender(Gfx * *gdlptr)
                     g_VrFistModel.matrices = fm;
                     modelUpdateRelations(&g_VrFistModel);
                     modelSetMatricesWithAnim(&renderdata, &g_VrFistModel);
+                    }
 
                     // ARM IK -- without this the forearm renders as a rigid rest pose. Same call the
                     // unarmed hand gets in bgun0f0a5550 and the legacy copy hand gets: turns the
@@ -16000,6 +16484,12 @@ void bgunRender(Gfx * *gdlptr)
                     // (vr_arm_solve). Must run after modelSetMatricesWithAnim and before the bones
                     // are collapsed, as the gun path does.
                     vr_wrist_rot(g_VrFistModeldef, fm, VR_FIST_SIDE);
+
+                    /* The arm solve aims the forearm. Put the support wrist back
+                     * on the grip so a wrist turn cannot carry the hand off it. */
+                    if (supportFist && sVrPistolSupportTargetValid) {
+                        vrPistolShiftFistWrist(fm, fnm, sVrPistolSupportTarget);
+                    }
 
                     // We render the model's RIGHT hand mirrored (as the unarmed left hand is built),
                     // so collapse the native left-hand bones.
@@ -16036,6 +16526,8 @@ void bgunRender(Gfx * *gdlptr)
                 }
             }
             g_VrFistReady = false;
+            sVrPistolOffBaseValid = false;
+            sVrPistolSupportActive = false;
 
 
             gdl = renderdata.gdl;
@@ -17449,6 +17941,16 @@ void bgunTickGameplay(bool triggeron) {
             f32 slash  = sqrtf(localVel[0] * localVel[0] + localVel[2] * localVel[2]);
             bool vrknife = weaponnum == WEAPON_COMBATKNIFE && hand->gset.weaponfunc == FUNC_PRIMARY;
             s32 vrgrip = (handnum == HAND_RIGHT ? vr_button_R_grip : vr_button_L_grip) ? 1 : 0;
+            s32 vrgripCtrl = (handnum == HAND_RIGHT) ? 1 : 0;
+
+            if (vrLaserOnOffHand(g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponnum)) {
+                vrgripCtrl = 1 - vrgripCtrl;
+            }
+
+            /* A world grip uses the closed grip pose even when the weapon grip flag is off. */
+            if (vrWorldGripHandHeld(vrgripCtrl)) {
+                vrgrip = 1;
+            }
 
             if (vrknife) {
                 // VR knife (Task H2): a stab or a slash in any direction across the blade, one per

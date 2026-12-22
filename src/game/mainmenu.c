@@ -242,6 +242,10 @@ MenuItemHandlerResult menuhandlerVRSnapTurn(s32 operation, struct menuitem *item
 
                 VrUseSnapTurn = SNAP_TURN_MIN + (f32)currentStep * SNAP_TURN_STEP;
                 g_Vars.modifiedfiles |= MODFILE_GAME;
+                // Same file the other VR settings use. Write it as soon as the
+                // selection changes, so leaving the game does not depend on the
+                // Comfort menu's close handler running first.
+                vrSettingsSave();
             }
             lastRawValue = data->slider.value;
             break;
@@ -558,6 +562,34 @@ MenuItemHandlerResult menuhandlerVRTwoHandedAiming(s32 operation, struct menuite
             return VrTwoHandAim ? true : false;
         case MENUOP_SET:
             VrTwoHandAim = data->checkbox.value ? true : false;
+            g_Vars.modifiedfiles |= MODFILE_GAME;
+            break;
+    }
+
+    return 0;
+}
+
+MenuItemHandlerResult menuhandlerVRPistolTwoHandGrip(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+    switch (operation) {
+        case MENUOP_GET:
+            return VrPistolTwoHandGrip ? true : false;
+        case MENUOP_SET:
+            VrPistolTwoHandGrip = data->checkbox.value ? true : false;
+            g_Vars.modifiedfiles |= MODFILE_GAME;
+            break;
+    }
+
+    return 0;
+}
+
+MenuItemHandlerResult menuhandlerVRWorldGrip(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+    switch (operation) {
+        case MENUOP_GET:
+            return VrWorldGrip ? true : false;
+        case MENUOP_SET:
+            VrWorldGrip = data->checkbox.value ? true : false;
             g_Vars.modifiedfiles |= MODFILE_GAME;
             break;
     }
@@ -1115,6 +1147,22 @@ struct menuitem g_VRWeaponsOptionsMenuItems[] = {
                 (uintptr_t)"Two-Handed Aiming",
                 0,
                 menuhandlerVRTwoHandedAiming,
+        },
+        {
+                MENUITEMTYPE_CHECKBOX,
+                0,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"Pistol Two-Hand Grip",
+                0,
+                menuhandlerVRPistolTwoHandGrip,
+        },
+        {
+                MENUITEMTYPE_CHECKBOX,
+                0,
+                MENUITEMFLAG_LITERAL_TEXT,
+                (uintptr_t)"World Grip",
+                0,
+                menuhandlerVRWorldGrip,
         },
         {
                 MENUITEMTYPE_CHECKBOX,

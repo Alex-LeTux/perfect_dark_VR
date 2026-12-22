@@ -38,6 +38,8 @@ extern bool VrMatchCharacterHeight;
 extern float VrUseSnapTurn;
 extern int VrStickTurn;         // 0: the stick does not turn the player (smooth or snap); the headset still does
 extern bool VrTwoHandAim;       // two-handed weapons aim along the line between both controllers
+extern bool VrPistolTwoHandGrip; // off-hand support grip on pistols; on by default
+extern bool VrWorldGrip;         // grip a wall or moving object and pull; on by default
 extern int VrStickClickToCrouch;
 #define VR_ACTIVATE_GRIP     0
 #define VR_ACTIVATE_A_BUTTON 1

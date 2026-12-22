@@ -138,6 +138,10 @@ bool vrHolsterOnMenuPickHand(s32 weaponnum);
  * hand that asked lets go, else 0. Always 0 with holsters off. */
 s32 vrHolsterGrabEdge(void);
 
+/* True when holsters are on and this gCtrlPos controller sits in a body holster zone.
+ * World-grip uses it so a hip, shoulder or chest squeeze stays a draw. False with holsters off. */
+bool vrHolsterCtrlInZone(s32 ctrl);
+
 /* After a press from vrHolsterGrabEdge: grabbed false (nothing was grabbed) frees the grab for
  * either hand's next press */
 void vrHolsterGrabResult(bool grabbed);
